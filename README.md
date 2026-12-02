@@ -12,6 +12,21 @@ Rincoin is a decentralized digital currency derived from the Litecoin codebase (
 
 ---
 
+## Two chains since block 840,010
+
+This repository is **Rincoin Core**. [Rincoin Core v1.1.0](https://github.com/Rin-coin/rincoin/releases/tag/v1.1.0) was released here: its tag `v1.1.0` and the `SHA256SUMS` manifest of its files are signed with the key `ED20 B635 4EE4 526D 01F8 3B53 8B6E 3BF4 5C71 4ECA`, listed in [SECURITY.md](SECURITY.md).
+
+The two chains share every block up to 840,009 and differ from block 840,010 onward:
+
+| Chain | Software | Block 840,010 hash |
+| :--- | :--- | :--- |
+| Rincoin Core | Rincoin Core v1.1.0, released from this repository | `00000001e6bb3bbe957d5e7b30040339bb204631ca70fe7d44bfc40e1881962c` |
+| Rincoin Community Core | Rincoin Community Core, a separate implementation maintained in its own repository | `000000031c1c3b8017518e42e229583dc15ea943059435a8ae65431a8768a0bb` |
+
+To see which chain your node follows, run `rincoin-cli getblockhash 840010` on a node that has synced past block 840,010 (in `rincoin-qt`, enter `getblockhash 840010` in the console) and compare the result with the table.
+
+---
+
 ## Core Architecture & Network Sovereignty
 
 Rincoin Core has been engineered and reviewed with the goal of mathematical and network independence from its upstream codebases. Recent milestones include:
