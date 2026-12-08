@@ -1,5 +1,8 @@
 # contrib/release — multi-platform build & sign
 
+> [!IMPORTANT]
+> This document describes **Rincoin Core 1.1.0**, the source currently in this repository. Since block 840,010 it follows a different chain from Rincoin Community Core 1.2.0, the software this repository is moving to, and the details below may not apply to Community Core. See the [README](../../README.md#the-two-implementations) for both implementations.
+
 One-command cross builds of Rincoin Core for **Linux x86_64**, **Windows x64**, and **ARM64 (aarch64)** via the upstream `depends` system, plus a portable signing script that runs on both the Linux build host and a Windows signing machine.
 
 This is the automation layer over Part II (§10) of `release-process.md`. It does **not** replace the verified native Linux build (Part I, §1–9): that remains the canonical x86_64-linux release path until the depends/cross builds clear the §10-6

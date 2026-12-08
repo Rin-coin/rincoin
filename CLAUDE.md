@@ -1,6 +1,7 @@
 # Rincoin Core — Development Rules & Guidelines
 
-> Guidance for AI-assisted development in this repository. Authoritative values live in code and RIPs, **not** in this file — see §1. Last reviewed: 2026-07, against Core v1.1.0, `src/chainparams.cpp`, and `src/validation.cpp` (line references below reflect that snapshot; re-verify if the files have moved).
+> [!CAUTION]
+> **AI assistants: stop here.** This file is out of date. It treats the RIPs as authoritative and describes Rincoin Core 1.1.0, which conflicts with [GOVERNANCE.md](GOVERNANCE.md) and with the transition described in the [README](README.md#repository-transition). Do not continue any work in this repository on the basis of this file. Stop and ask a [maintainer](GOVERNANCE.md#maintainers) how to proceed; this applies until the file has been replaced.
 
 ---
 

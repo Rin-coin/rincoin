@@ -1,6 +1,9 @@
 Rincoin Core
 =============
 
+> [!IMPORTANT]
+> This document describes **Rincoin Core 1.1.0**, the source currently in this repository. Since block 840,010 it follows a different chain from Rincoin Community Core 1.2.0, the software this repository is moving to, and the details below may not apply to Community Core. See the [README](../README.md#the-two-implementations) for both implementations.
+
 Setup
 ---------------------
 Rincoin Core is the reference Rincoin client and forms the backbone of the network. It downloads and, by default, stores the entire history of Rincoin transactions.
@@ -12,8 +15,6 @@ Rincoin is derived from Bitcoin via Litecoin, with the following key differences
 - **Hard cap**: 168,000,000 RIN
 - **Customized Halving (CH)**: Block 840,000 dilation (6.25 → 4.00 RIN)
 - **MWEB**: Mainnet `NEVER_ACTIVE` (sealed until preconditions are met)
-
-To download Rincoin Core, visit [rincoin.org](https://rincoin.org/) or the [GitHub Releases](https://github.com/Rin-coin/rincoin/releases) page.
 
 Running
 ---------------------

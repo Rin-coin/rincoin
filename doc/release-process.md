@@ -1,5 +1,8 @@
 # Rincoin Core Build & Release Procedure
 
+> [!IMPORTANT]
+> This document describes **Rincoin Core 1.1.0**, the source currently in this repository. Since block 840,010 it follows a different chain from Rincoin Community Core 1.2.0, the software this repository is moving to, and the details below may not apply to Community Core. See the [README](../README.md#the-two-implementations) for both implementations.
+
 **Environment**: Ubuntu 24.04 LTS (build host / VirtualBox)
 **Target**: rincoin (Core) — full node + Qt GUI, mainnet release binaries
 **Canonical source**: <https://github.com/Rin-coin/rincoin> (build releases from a GPG-signed tag)
