@@ -20,33 +20,35 @@ P2P 9555 / RPC 9556, base58 `R` addresses, bech32 HRP `rrin`.
 
 ## Repository topology
 
-Four remotes, and knowing which is which matters when reading history:
+This repository, `Rin-coin/rincoin`, is the original Rincoin repository and the
+home of Rincoin Community Core. Repositories that are useful when reading history:
 
-| Remote | Points at | Role |
-|---|---|---|
-| `origin` | `rincoin-community/rincoin-core` | Current home; community-maintained. The repository was recently moved here. |
-| `takologi` | `takologi/rincoin` | The fork this repo's recent history came from. |
-| `legacy` | `Rin-coin/rincoin` | Original upstream maintainer's repo; stale. |
-| `litecoin` | `litecoin-project/litecoin` | Original upstream; useful for `git diff`/blame against unmodified Litecoin. |
+| Repository | Role |
+|---|---|
+| `Rin-coin/rincoin` | This repository; development and releases. |
+| `rincoin-community/rincoin-core` | Where Community Core was developed up to 1.2.0; holds the earlier Community 1.0/1.1 line (`legacy-1.1`). |
+| `rincoin-core/rincoin` | Rincoin Core 1.1.0, a separate implementation on a different chain since block 840,010. Not a source for this code. |
+| `litecoin-project/litecoin` | Original upstream; useful for `git diff`/blame against unmodified Litecoin. |
 
 Branches (see [BRANCHES.md](BRANCHES.md), which is the public statement of this):
 
-- `dev` — **integration branch and the repository default; base new work here.**
-- `master` — production line; updated from `dev` at each release, and release
+- `dev` — **integration branch; base new work here.**
+- `master` — stable code; updated from `dev` at each release, and release
   tags are cut on it. A fix that lands on `master` must be merged back into
   `dev` or it vanishes from the next release.
-- `legacy-1.1` — **a leaf, never merged into anything.** The terminal v1.1.0
-  release: it validates normally up to block 839,999 and then shuts down rather
-  than connect a block at 840,000, because the height-840,000 consensus rules
-  have not been selected yet. Its defining commits are exactly what a successor
-  release must *not* inherit, so they live on this branch alone.
+- `archive/rincoin-core-1.1` — the previous `master` (Rincoin Core 1.1.0 source).
+  Read-only; never merged into anything.
 - `consensus/<codename>` — a named consensus workstream, cut from `dev` and
   merged back when the work is agreed.
 - `<area>/<slug>` — ordinary topic branches, based on `dev`.
 
-CI runs on `dev`, `master`, `legacy-1.1`, `consensus/**`, and all PRs. A new
-long-lived branch needs adding to `push.branches` in
-`.github/workflows/ci.yml` or it runs untested.
+The repository's rules are in [GOVERNANCE.md](GOVERNANCE.md). The Rincoin
+Improvement Proposals (RIPs) are, at this time, not a source of truth for this code; the
+consensus rules from block 840,000 are specified in
+[rincoin-community/consensus-840k](https://github.com/rincoin-community/consensus-840k).
+
+CI runs on the branches in `push.branches` of `.github/workflows/ci.yml` and on all PRs. A new
+long-lived branch needs adding there or it runs untested.
 
 ## Build
 
