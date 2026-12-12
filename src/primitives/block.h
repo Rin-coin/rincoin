@@ -53,6 +53,7 @@ public:
 
     uint256 GetHash() const;
 
+    //! PoW hash (RinHash) for this header.
     uint256 GetPoWHash() const;
 
     int64_t GetBlockTime() const

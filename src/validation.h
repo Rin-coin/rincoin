@@ -199,15 +199,13 @@ bool ActivateBestChain(BlockValidationState& state, const CChainParams& chainpar
 
 /**
  * Make the provided index the tip of the chain, regardless of the amount of work.
- *
+ * 
  * Unlike ActivateBestChain, this only updates the provided coins view, not the active chain state.
  * No calls to any validationinterface callbacks will be made.
  */
 bool ActivateArbitraryChain(BlockValidationState& state, CCoinsViewCache& view, const CChainParams& chainparams, CBlockIndex* pindex) EXCLUSIVE_LOCKS_REQUIRED(cs_main);
 
 CAmount GetBlockSubsidy(int nHeight, const Consensus::Params& consensusParams);
-CAmount GetSupplyCap(const Consensus::Params& consensusParams);
-CAmount GetTotalSubsidy(int nHeight, const Consensus::Params& consensusParams);
 
 /** Guess verification progress (as a fraction between 0.0=genesis and 1.0=current tip). */
 double GuessVerificationProgress(const ChainTxData& data, const CBlockIndex* pindex);
@@ -239,6 +237,16 @@ BIP9Stats VersionBitsTipStatistics(const Consensus::Params& params, Consensus::D
 /** Get the block height at which the BIP9 deployment switched into the state for the block building on the current tip. */
 int VersionBitsTipStateSinceHeight(const Consensus::Params& params, Consensus::DeploymentPos pos);
 
+
+/**
+ * Rincoin 840k: do the input scripts of this transaction verify under the signature
+ * regime that a block at nHeight is validated with? The regime is the only difference
+ * between the two calls; everything else is the ordinary standard-flag script check.
+ * Used both to clear the mempool when the tip crosses the transition height and to keep
+ * a leftover out of a block template (see RemoveForSigForkBoundary() in validation.cpp
+ * and BlockAssembler::ExcludeStaleSigForkTransactions() in miner.cpp).
+ */
+bool CheckInputsForSigForkRegime(const CTransaction& tx, const CCoinsViewCache& view, const Consensus::Params& consensus, int nHeight);
 
 /** Apply the effects of this transaction on the UTXO set represented by view */
 void UpdateCoins(const CTransaction& tx, CCoinsViewCache& inputs, int nHeight);
@@ -776,8 +784,8 @@ private:
 
     bool RollforwardBlock(const CBlockIndex* pindex, CCoinsViewCache& inputs, const CChainParams& params) EXCLUSIVE_LOCKS_REQUIRED(cs_main);
 
-    //! Mark a block as not having block data
-    void EraseBlockData(CBlockIndex* index) EXCLUSIVE_LOCKS_REQUIRED(cs_main);
+    //! Mark a block as not having block data.
+    void EraseBlockData(CBlockIndex* index, bool preserve_tx_metadata = false) EXCLUSIVE_LOCKS_REQUIRED(cs_main);
 
     friend ChainstateManager;
 };

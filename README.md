@@ -8,11 +8,11 @@ Rincoin (RIN) is a decentralized proof-of-work cryptocurrency founded by 七夕�
 
 ## Repository transition
 
-**This repository is in a transition period.** Following discussions with Rincoin's founder, 七夕凛, it is preparing to bring development back to the original repository using Community Core as the basis and supporting the chain currently followed by **Rincoin Community Core 1.2.0**, with Rincoin's original flower logo. The founder supports this direction; his [public review](https://github.com/Rin-coin/rincoin/pull/11#pullrequestreview-6210232323) calls for the repository to reflect adoption by users and service operators. Supporting exchanges, pools and payment services are listed in the [chain status guide](https://www.rincoin.tech/chain-status).
+Following discussions with Rincoin's founder, 七夕凛, development has moved back to the original repository, with **Rincoin Community Core** as its basis. It supports the chain followed by **Rincoin Community Core 1.2.0**, with Rincoin's original flower logo. The founder supports this direction; his [public review](https://github.com/Rin-coin/rincoin/pull/11#pullrequestreview-6210232323) calls for the repository to reflect adoption by users and service operators. Supporting exchanges, pools and payment services are listed in the [chain status guide](https://www.rincoin.tech/chain-status).
 
 ### Current state
 
-The default-branch source and latest published release here remain **Rincoin Core 1.1.0**, which follows a different chain. Building the current source builds that implementation. The repository's history, existing releases and attribution will be preserved. The repository's [GOVERNANCE.md](GOVERNANCE.md) and [SECURITY.md](SECURITY.md) describe the transition, and a [migration guide](doc/migration-to-community-chain.md) explains how to move from Rincoin Core 1.1.0. Other documents that still describe Rincoin Core 1.1.0, such as the release process, are marked as such and will be updated together with the code.
+The source in this repository is **Rincoin Community Core**, from version 1.2.0 on. The first release published from this repository will be v1.2.1; until then, use the 1.2.0 release linked below. The previous source, **Rincoin Core 1.1.0**, is preserved in the branch [`archive/rincoin-core-1.1`](https://github.com/Rin-coin/rincoin/tree/archive/rincoin-core-1.1), and its releases remain available here unchanged. The history of both lines and their attribution are preserved. A [migration guide](doc/migration-to-community-chain.md) explains how to move from Rincoin Core 1.1.0.
 
 Different validation rules took effect at block 840,000 on 30 November 2026. Both chains share every block through 840,009 and diverge at 840,010. Each implementation rejects the other branch under its own validation rules.
 
@@ -20,9 +20,9 @@ Different validation rules took effect at block 840,000 on 30 November 2026. Bot
 
 | | Rincoin Community Core 1.2.0 | Rincoin Core 1.1.0 |
 | :--- | :--- | :--- |
-| Repository | [rincoin-community/rincoin-core](https://github.com/rincoin-community/rincoin-core) | [rincoin-core/rincoin](https://github.com/rincoin-core/rincoin), continued separately; earlier releases also in this repository |
+| Repository | This repository; 1.2.0 was published at [rincoin-community/rincoin-core](https://github.com/rincoin-community/rincoin-core) | [rincoin-core/rincoin](https://github.com/rincoin-core/rincoin), continued separately; earlier releases also in this repository |
 | Release | [v1.2.0](https://github.com/rincoin-community/rincoin-core/releases/tag/v1.2.0) | [v1.1.0](https://github.com/Rin-coin/rincoin/releases/tag/v1.1.0) |
-| Security policy and signing key | [Community Core SECURITY.md](https://github.com/rincoin-community/rincoin-core/blob/v1.2.0/SECURITY.md#verifying-a-release) | [Rincoin Core SECURITY.md](https://github.com/rincoin-core/rincoin/blob/master/SECURITY.md) |
+| Security policy and signing key | [SECURITY.md](SECURITY.md#verifying-a-release) | [Rincoin Core SECURITY.md](https://github.com/rincoin-core/rincoin/blob/master/SECURITY.md) |
 | Explorer | [explorer.rincoin.tech](https://explorer.rincoin.tech) | [explorer.rincoin.org](https://explorer.rincoin.org) |
 | Block 840,010 hash | `000000031c1c3b8017518e42e229583dc15ea943059435a8ae65431a8768a0bb` | `00000001e6bb3bbe957d5e7b30040339bb204631ca70fe7d44bfc40e1881962c` |
 
@@ -42,19 +42,19 @@ The earlier **Rincoin Community Core 1.1.0** stops at block 839,999 by design. I
 | Subsidy schedule | 4, 2, 1 and 0.6 RIN from heights 840,000, 2,100,000, 4,200,000 and 6,300,000; zero from 234,587,500 | Same steps down to 0.6 RIN, continuing indefinitely under the current rules |
 | Supply limit | Subsidy schedule capped at 168,000,000 RIN | No finite subsidy cap enforced |
 
-This is a summary, not an exhaustive compatibility specification. Further details and other deployment differences are documented in the [Community Core 1.2.0 release notes](https://github.com/rincoin-community/rincoin-core/blob/v1.2.0/doc/release-notes-rincoin.md) and [Rincoin Core 1.1.0 release notes](doc/release-notes/rincoin/release-notes-1.1.0.md).
+This is a summary, not an exhaustive compatibility specification. Further details and other deployment differences are documented in the [Community Core release notes](doc/release-notes-rincoin.md) and [Rincoin Core 1.1.0 release notes](https://github.com/Rin-coin/rincoin/blob/v1.1.0/doc/release-notes/rincoin/release-notes-1.1.0.md).
 
 ### What the transition means
 
-- **Community Core users:** the planned transition preserves the chain you already use. It does not require adopting the Rincoin Core 1.1.0 chain.
-- **Rincoin Core 1.1.0 users:** moving to a future Community-compatible release changes the chain your node and wallet follow. Transactions and mining rewards that exist only on the Rincoin Core 1.1.0 branch do not transfer to the Community Core branch. This is not an ordinary maintenance upgrade; see the [migration guide](doc/migration-to-community-chain.md).
+- **Community Core users:** the transition preserves the chain you already use. Future releases are published from this repository.
+- **Rincoin Core 1.1.0 users:** moving to Rincoin Community Core changes the chain your node and wallet follow. Transactions and mining rewards that exist only on the Rincoin Core 1.1.0 branch do not transfer to the Community Core branch. This is not an ordinary maintenance upgrade; see the [migration guide](doc/migration-to-community-chain.md).
 - **Services and miners:** confirm that the sending chain or pool matches the chain accepted by the receiving service or payout destination. An address, ticker or logo is insufficient; changing wallet software does not convert coins between chains.
 
 ### What to do now
 
 To use the Community Core chain now, download the **Community Core 1.2.0** release linked above. Verify each implementation's downloads using its published signing key. For chain identification and recovery guidance, see [Chain status](https://www.rincoin.tech/chain-status).
 
-The implementation changes will be reviewed and tested before a new release is published here. To move an existing Rincoin Core 1.1.0 node or wallet to the Community Core chain now, follow the [migration guide](doc/migration-to-community-chain.md). Updates to the transition plan will be linked from this section. The repository transition does not itself stop the separate chain or move anyone's node automatically.
+To move an existing Rincoin Core 1.1.0 node or wallet to the Community Core chain, follow the [migration guide](doc/migration-to-community-chain.md). The repository transition does not itself stop the separate chain or move anyone's node automatically.
 
 ---
 
@@ -83,10 +83,29 @@ The memory-hard stage is intended to increase the cost of specialized mining har
 
 ## Building Rincoin
 
-Build instructions for the source in this repository:
+Rincoin builds with autotools:
 
-- [Unix build notes](doc/build-unix.md)
+```sh
+./autogen.sh && ./configure && make
+```
+
+- [Dependencies](doc/dependencies.md)
+- [Linux / Unix build notes](doc/build-unix.md)
 - [Windows build notes](doc/build-windows.md)
+- [macOS build notes](doc/build-osx.md)
+- [FreeBSD](doc/build-freebsd.md) · [OpenBSD](doc/build-openbsd.md) · [NetBSD](doc/build-netbsd.md)
+- [Release build guide](doc/build-rincoin-release.md): reproducing the released binaries
+
+For production use, run a published release rather than a development branch.
+
+## Development
+
+- [Contributing guidelines](CONTRIBUTING.md): how to submit work
+- [Branches](BRANCHES.md): which branch to target
+- [Governance](GOVERNANCE.md): roles, review and decisions
+- [Developer notes](doc/developer-notes.md)
+
+New work is based on and submitted against the `dev` branch.
 
 ## Communities and contributions
 

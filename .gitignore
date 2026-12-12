@@ -1,5 +1,9 @@
 *.tar.gz
 
+# Output of the local, testing-only build helpers
+# (contrib/build-windows-local.ps1, contrib/build-linux-local.sh)
+release-builds-local/
+
 *.exe
 *.pdb
 src/rincoin
@@ -62,6 +66,7 @@ src/qt/bitcoin-qt.includes
 .dirstamp
 .libs
 .vscode
+.venv
 .*.swp
 *.*~*
 *.bak
@@ -95,8 +100,6 @@ src/qt/bitcoin-qt.includes
 *.qm
 Makefile
 !depends/Makefile
-# hand-written release-build wrapper (not autotools-generated)
-!contrib/release/Makefile
 src/qt/rincoin-qt
 rincoin-Qt.app
 background.tiff*
@@ -120,9 +123,10 @@ releases
 # Build cache and release builds
 .build-cache/
 release-builds/
-# contrib/release/ Makefile output: staging (RELEASE) + artifacts (OUTDIR)
-/release/
-/release-artifacts/
+
+# CI harness scratch dir (ccache, test datadirs, sanitizer output, test_runner
+# temp dirs -- see BASE_SCRATCH_DIR in ci/test/00_setup_env.sh)
+ci/scratch/
 
 #lcov
 *.gcno
@@ -161,6 +165,7 @@ dist/
 *.background.tiff
 /tmp
 
-#Claude
-.claude
-settings.json
+# test/bench binaries
+/src/test/test_rincoin
+/src/bench/bench_rincoin
+/src/test-dns-seeds

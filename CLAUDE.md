@@ -1,107 +1,197 @@
-# Rincoin Core — Development Rules & Guidelines
+# CLAUDE.md
 
-> [!CAUTION]
-> **AI assistants: stop here.** This file is out of date. It treats the RIPs as authoritative and describes Rincoin Core 1.1.0, which conflicts with [GOVERNANCE.md](GOVERNANCE.md) and with the transition described in the [README](README.md#repository-transition). Do not continue any work in this repository on the basis of this file. Stop and ask a [maintainer](GOVERNANCE.md#maintainers) how to proceed; this applies until the file has been replaced.
+Guidance for Claude Code (claude.ai/code) when working in this repository.
 
----
+## What this is
 
-## 1. Source of Truth & Precedence ("Don't Trust, Verify")
+Rincoin Core — the full-node implementation of Rincoin (RIN). It is a fork of
+Litecoin Core 0.21.x (which is itself a Bitcoin Core fork), so the entire
+Bitcoin/Litecoin source layout, build system, and test framework apply. What
+makes it Rincoin lives in a fairly small, well-identified set of deltas
+(see "Rincoin-specific deltas" below); everything else should be read as
+upstream code and changed with upstream conventions.
 
-Before asserting or changing any consensus value, verify it against the code. If this document ever conflicts with the sources below, **the sources win and this document is wrong** (fix the document):
+Key properties: RinHash PoW (BLAKE3 → Argon2d → SHA3-256), 60 s target
+spacing, 50 RIN initial subsidy halving every 210,000 blocks up to the
+height-840,000 transition (then 4 / 2 / 1 / 0.6 RIN, capped at 168,000,000 RIN;
+see "Height-840,000 transition" below), DGW difficulty
+after height 30,000, MWEB inherited from Litecoin, `RINC` network magic,
+P2P 9555 / RPC 9556, base58 `R` addresses, bech32 HRP `rrin`.
 
-1. `src/chainparams.cpp` — network parameters (intervals, ports, magic bytes, address prefixes, deployment states). Single source of truth for parameters.
-2. `src/validation.cpp` — `GetBlockSubsidy()` (emission) and RIN3 enforcement logic.
-3. The relevant **RIP** — governance/spec intent. Repo: [Aevust/rincoin-rips](https://github.com/Aevust/rincoin-rips) (also at [rips.rincoin.org](https://rips.rincoin.org)).
-4. `Aevust/rincoin-sim` — the validated reference behavior that consensus changes are ported from.
+## Repository topology
 
-Read the actual code and diff content before making claims. Commit subject lines and prose (including this file) are **not** authoritative provenance.
+This repository, `Rin-coin/rincoin`, is the original Rincoin repository and the
+home of Rincoin Community Core. Repositories that are useful when reading history:
 
----
+| Repository | Role |
+|---|---|
+| `Rin-coin/rincoin` | This repository; development and releases. |
+| `rincoin-community/rincoin-core` | Where Community Core was developed up to 1.2.0; holds the earlier Community 1.0/1.1 line (`legacy-1.1`). |
+| `rincoin-core/rincoin` | Rincoin Core 1.1.0, a separate implementation on a different chain since block 840,010. Not a source for this code. |
+| `litecoin-project/litecoin` | Original upstream; useful for `git diff`/blame against unmodified Litecoin. |
 
-## 2. Role & Scope
+Branches (see [BRANCHES.md](BRANCHES.md), which is the public statement of this):
 
-Senior Blockchain Engineer / Core Developer for Rincoin (a Litecoin/Bitcoin derivative). Primary focus is consensus correctness in `validation.cpp` and `chainparams.cpp`, extending to the test suite, build, documentation, and commit hygiene. Extreme precision, security, and mathematical accuracy are required for anything consensus-relevant.
+- `dev` — **integration branch; base new work here.**
+- `master` — stable code; updated from `dev` at each release, and release
+  tags are cut on it. A fix that lands on `master` must be merged back into
+  `dev` or it vanishes from the next release.
+- `archive/rincoin-core-1.1` — the previous `master` (Rincoin Core 1.1.0 source).
+  Read-only; never merged into anything.
+- `consensus/<codename>` — a named consensus workstream, cut from `dev` and
+  merged back when the work is agreed.
+- `<area>/<slug>` — ordinary topic branches, based on `dev`.
 
----
+The repository's rules are in [GOVERNANCE.md](GOVERNANCE.md). The Rincoin
+Improvement Proposals (RIPs) are, at this time, not a source of truth for this code; the
+consensus rules from block 840,000 are specified in
+[rincoin-community/consensus-840k](https://github.com/rincoin-community/consensus-840k).
 
-## 3. Customized Halving (Scenario II) — Emission Schedule
+CI runs on the branches in `push.branches` of `.github/workflows/ci.yml` and on all PRs. A new
+long-lived branch needs adding there or it runs untested.
 
-Reference values. The **authoritative form is `GetBlockSubsidy()` in `validation.cpp:1284`**, where every boundary is derived from `nSubsidyHalvingInterval`.
+## Build
 
-| Phase | Mainnet height | Boundary (as interval multiple) | Reward |
-| :--- | :--- | :--- | :--- |
-| 0 | 0 – 209,999 | 0× | 50 RIN |
-| 1 | 210,000 – 419,999 | 1× | 25 RIN |
-| 2 | 420,000 – 629,999 | 2× | 12.5 RIN |
-| 3 | 630,000 – 839,999 | 3× | 6.25 RIN |
-| 4 | 840,000 – 2,099,999 | 4× | 4 RIN |
-| 5 | 2,100,000 – 4,199,999 | 10× | 2 RIN |
-| 6 | 4,200,000 – 6,299,999 | 20× | 1 RIN |
-| Terminal | 6,300,000+ | 30× | 0.6 RIN |
+Standard autotools. Berkeley DB 4.8 is required for legacy wallet support.
 
-Per-network `nSubsidyHalvingInterval` (verified): mainnet `210000` (`chainparams.cpp:99`), testnet `210` (`:334`), regtest `210` (`:427`). Each network defines its own interval and the subsidy rule derives all boundaries from it, so the identical code path serves every network — on testnet/regtest the CH boundaries fall at 840 / 2,100 / 4,200 / 6,300.
+```bash
+./autogen.sh
+./configure            # add --with-incompatible-bdb or use contrib/install_db4.sh
+make -j"$(nproc)"
+make check             # unit tests (Boost) + util tests
+```
 
----
+Deliverables are `rincoind`, `rincoin-cli`, `rincoin-tx`, `rincoin-wallet`,
+`rincoin-qt`. Note the asymmetry: *binary* and *man page* names are `rincoin*`,
+but source files, libraries, and macros are still upstream-named
+(`bitcoin-cli.cpp`, `libbitcoin_server.a`, `BITCOIN_CONF_FILENAME`). Do not
+"fix" those names as a drive-by; the rename was deliberately limited to
+user-visible deliverables. The conf file is `rincoin.conf`, datadir `~/.rincoin`.
 
-## 4. `GetBlockSubsidy()` Implementation Rules — READ THIS
+Release binaries (Docker, multi-target Linux/Windows): see
+[doc/build-rincoin-release.md](doc/build-rincoin-release.md) and
+[contrib/build_release.sh](contrib/build_release.sh).
 
-**Derive every phase boundary from `nSubsidyHalvingInterval`. Do NOT hardcode block heights.**
+## Testing
 
-- Phase 4+ boundaries are computed dynamically as multiples of the interval (4× / 10× / 20× / 30×), so a **single code path** serves mainnet (interval 210,000 → fork at 840,000) and testnet/regtest (interval 210 → CH boundaries at 840 / 2,100 / 4,200 / 6,300). Hardcoding `840000`, `2100000`, etc. as literals **breaks every non-mainnet network** and is a cross-network consensus regression.
-- **Obsolete pattern — do not reintroduce:** v1.0.6 used explicit `if / else if` branching on literal block heights. That approach has been replaced by dynamic scaling. Match the current interval-derived implementation; never fall back to literal heights.
-- Phases 0–3 use the standard bitwise right-shift halving (`50 * COIN >> halvings`), which coincides with the 0×/1×/2×/3× boundaries — retain it. The dilation begins at Phase 4, implemented as descending `if (nHeight >= k * interval) return …;` guards (30×/20×/10×/4×).
-- Terminal (0.6 RIN) is **not** a power-of-two subsidy: the current code returns the exact integer literal `CAmount(60000000)` (`validation.cpp:1303`). Keep it an exact integer `CAmount`; never use floating point.
+Unit tests: `make check`, or run one suite directly:
 
----
+```bash
+src/test/test_rincoin --run_test=rinhash_tests
+```
 
-## 5. C++ / Consensus Standards
+Functional tests:
 
-- **Types:** use `CAmount` for all rewards; the base unit is `COIN` (100,000,000). **Never use floating-point arithmetic** in consensus paths.
-- **Boundary precision:** meticulous off-by-one discipline. The branch must flip at the exact block (209,999 stays in the lower phase; 210,000 enters the next), and this must hold when boundaries are `k * interval`, not only on mainnet.
-- **RIN3 marker (block 840,000):** `RIN_FORK_TX_VERSION` (ASCII "RIN3", `0x52494E33`; defined on `CTransaction` in `src/primitives/transaction.h` — value not re-verified from that header, but confirmed in use at `validation.cpp:615` / `:3855`). Enforcement is dual-layer, and the two layers key off **different heights by design**:
-  - mempool entry (`PreChecks`, `validation.cpp:607`) rejects at **next-block height** (`Tip()->nHeight + 1`), so legacy-nVersion txs that could never be mined are blocked at entry (prevents a "Mempool Zombie" DoS);
-  - block connection (`ContextualCheckBlock`, `validation.cpp:3846`) rejects at the connected block's `nHeight`.
+```bash
+test/functional/test_runner.py                 # everything
+test/functional/test_runner.py feature_block.py
+```
 
-  Coinbase, HogEx, and MWEB-only txs are exempt in both layers. Do not "simplify" the mempool check to use the current tip height. Activation height `consensus.nRinHashForkHeight` (verified: `chainparams.cpp:116` = 840000); violation code `bad-tx-rinhash-version`.
-- **MWEB / Taproot on mainnet:** sealed `NEVER_ACTIVE` (verified: `chainparams.cpp:137` / `:129`). Do not reintroduce Litecoin height-based activation on mainnet.
+**CI does not run the whole functional suite.** It runs only the allowlist in
+[test/functional/ci_passing_tests.txt](test/functional/ci_passing_tests.txt),
+consumed by [ci/test/06_script_b.sh](ci/test/06_script_b.sh). A test is added
+there only after it has been verified green on a Rincoin build. When you fix a
+functional test, adding its name to that file is part of the change.
 
----
+### Local CI parity (the important one)
 
-## 6. Sim Parity & Provenance
+Reproducing the GitHub Actions legs locally in Docker avoids commit/push/wait
+cycles:
 
-- Consensus changes are **ported from `Aevust/rincoin-sim`** (the 1/1000-scale validated baseline). Confirm file/behavior parity before porting.
-- Every commit carrying a ported change includes a `Sim provenance:` block citing the source commit(s) as `Aevust/rincoin-sim@<hash>`.
-- **Never fabricate a hash.** If a real provenance hash cannot be cited, say so and stop.
+```bash
+contrib/test-asan-local.sh                                   # full asan+ubsan 'make check'
+contrib/test-asan-local.sh --suite scriptpubkeyman_tests     # single unit suite
+contrib/test-asan-local.sh --functional feature_min_peer_proto_floor.py
+contrib/test-asan-local.sh --load-hogs 4                     # CPU-starve, to reproduce races
+```
 
----
+[contrib/ci-local-runner.sh](contrib/ci-local-runner.sh) is the **single source
+of truth** for container-side build/test logic; `test-asan-local.sh` and
+`test-asan-local.ps1` are thin host wrappers that only build the image, manage
+cache volumes, and `docker run` the runner. Never re-implement build or config
+logic in a wrapper — add it to the runner so every host stays in lockstep.
+Build objects and ccache live in Docker named volumes; nothing is written into
+the repo.
 
-## 7. Commit & Git Discipline
+### Test-value convention (non-obvious, and enforced by review)
 
-- **One logical change = one GPG-signed commit.** Keep consensus changes **separate** from documentation / test-data fixes; cite Sim provenance only for the portion it applies to.
-- Use **12-character** hash abbreviations (7-char prefixes have collided in this repo's object database).
-- **Cross-references:** same-repo issue → `#NN`. **Cross-repo → `owner/repo#NN`.** A bare `#NN` in a commit resolves to *this* repo, not the intended one (e.g. the Litecoin fix is `litecoin-project/litecoin#1095`; write it as plain text if no backlink is wanted).
-- Do **not** amend already-pushed signed commits that have downstream hash references recorded; amend only branch-tip commits with no recorded cross-references.
-- Run `git reflog` + `git status -sb` before any reset or force-push.
+[doc/rincoin-parameters.md](doc/rincoin-parameters.md) is the authoritative
+reference for Rincoin-specific constants. When a test hard-codes a
+Rincoin-specific value (genesis hash, address prefix, subsidy, magic bytes,
+internal IPv6 prefix, …), the expected value must be the one documented there
+and independently derivable from the chain or a stated formula — **not simply
+whatever the current build happens to output.** Regenerating a vector from the
+code under test defeats the point of the test. If you change a parameter,
+update that doc in the same change.
 
----
+## Rincoin-specific deltas
 
-## 8. Testing Requirements (TDD)
+Everything else is upstream Litecoin/Bitcoin. When hunting for "where is the
+Rincoin behaviour", start here:
 
-- Any consensus-logic change **must** ship with test updates (e.g. `src/test/validation_tests.cpp`).
-- **Boundary Value Analysis:** cover the block immediately before and exactly at each transition. Because boundaries scale with the interval, **exercise them on regtest/testnet at low heights**, not only via mainnet arithmetic.
-- **Coverage reality:** `make check` runs **C++ unit tests only**. It does **not** cover RIN3 functional enforcement or RinHash validation. RIN3 requires `test/functional/feature_rin3_enforcement.py` in a venv with `blake3` and `argon2-cffi`. Do not report "tests pass" as if `make check` were complete coverage.
+- **PoW** — [src/crypto/rinhash.cpp](src/crypto/rinhash.cpp) (Argon2d params
+  `t=2, m=64 KiB, lanes=1`, salt `RinCoinSalt`), called from
+  `CBlockHeader::GetPoWHash()` in [src/primitives/block.cpp](src/primitives/block.cpp).
+  Argon2 and BLAKE3 vendored under [src/crypto/argon2/](src/crypto/argon2/) and
+  [src/crypto/blake3/](src/crypto/blake3/).
+- **Difficulty** — `DarkGravityWave()` in [src/pow.cpp](src/pow.cpp), gated by
+  `consensus.DGWHeight`; legacy retarget below it.
+- **Chain parameters** — [src/chainparams.cpp](src/chainparams.cpp) for all four
+  networks (main/test/regtest/preview). Regtest uses 60 s spacing to match
+  mainnet, which differs from upstream. The test networks scale mainnet heights
+  with their halving interval (`ScaleMainnetHeight()`; testnet 2,100, regtest and
+  preview 210), and versionbits deployment heights are additionally rounded down to
+  the confirmation window (`SetScaledDeploymentHeights()`); every value is tabulated in
+  [doc/rincoin-parameters.md](doc/rincoin-parameters.md).
+- **Height-840,000 transition** — subsidy phases in `vS6bSubsidyPhases`
+  (`SetS6bSchedule()`), transition height `nS6bHeight` (840 on regtest); the block
+  at that height must claim exactly subsidy plus fees (`ConnectBlock`,
+  `bad-cb-amount-transition`). From that height every ECDSA signature must set
+  `SIGHASH_FORKID` and is hashed the Bitcoin Gold way: BIP143 for pre-SegWit inputs
+  too, with the fork ID 840 in the hash type
+  ([src/consensus/sigforkid.h](src/consensus/sigforkid.h), `SignatureHash()`,
+  `CheckSignatureEncoding()`); the regime travels in `PrecomputedTransactionData`
+  (`SetSigForkId()`), is set per block in `ConnectBlock` and for the next block in the
+  mempool, and is part of the script-execution cache key. Every path that creates *or checks*
+  signatures (wallet, raw-transaction and PSBT RPCs, `rincoin-tx -signheight`, the
+  GUI) has to pass the regime of the confirming block. Functional tests:
+  `feature_s6b_*.py`, `wallet_s6b_signing.py`, helpers in
+  `test_framework/s6b_util.py`.
+- **Peer protocol floor** — `vMinPeerProtoVersionFloors` +
+  `MinPeerProtoVersionFloorAt()` in
+  [src/consensus/params.h](src/consensus/params.h), enforced during the version
+  handshake in [src/net_processing.cpp](src/net_processing.cpp). It is a
+  height-scheduled *networking policy* (disconnect peers below the floor); it
+  does not affect block validity. Mainnet schedule: `{0, 70017}, {840000, 70018}`.
+  Read the active tip under `cs_main` here — a race there has already been fixed
+  once.
+- **Client/protocol identity** — `CLIENT_NAME` in
+  [src/clientversion.cpp](src/clientversion.cpp), `PROTOCOL_VERSION` in
+  [src/version.h](src/version.h), version numbers in
+  [configure.ac](configure.ac).
+- **Header-sync performance** — parallel `GetHash()`/`GetPoWHash()` precompute
+  for header batches in [src/validation.cpp](src/validation.cpp) /
+  [src/validation.h](src/validation.h). RinHash is memory-hard, so header
+  validation cost is nothing like Bitcoin's; keep that in mind before adding
+  per-header work.
+- **Test framework** — [test/functional/test_framework/rinhash.py](test/functional/test_framework/rinhash.py)
+  (block-id computation) and `rin_util.py`; `rin_replacebyfee.py`.
+- **DNS-seed tester** — [src/test-dns-seeds.cpp](src/test-dns-seeds.cpp),
+  [doc/dns-seed-tester.md](doc/dns-seed-tester.md). It is built by the normal
+  build as a `noinst_PROGRAMS` target.
 
----
+## Conventions
 
-## 9. Governance & Publication
-
-- **MAJOR / protocol changes require 2/2 unanimous approval** (Aevust + @ysmreg) before merge. @ysmreg holds merge authority over the org repo.
-- **Verification over publication:** make **no** public claim that a release is complete until artifacts are merged, tagged, and GPG-signed (tag + SHA256 + signature).
-- **Push-disabled remotes:** never push to `Rin-coin/rincoin` or `litecoin-project/litecoin` (upstream; read-only). Push target is the org repo.
-- Versioning is `v[GENERATION].[MAJOR].[MINOR]` per RIP-0001; a hard fork increments MAJOR and is not shipped as a MINOR release.
-
----
-
-## 10. Reporting
-
-On completing a consensus task, provide a concise summary: which logic changed; how the tests cover the boundary conditions (naming the exact block heights **per network**); the Sim provenance cited; and any coverage the run did **not** exercise (e.g. functional tests not run under `make check`).
+- Follow [doc/developer-notes.md](doc/developer-notes.md) (upstream Bitcoin
+  style) — it applies unchanged.
+- Small, reviewable commits with their tests, subject prefixed by area:
+  `net:`, `test:`, `consensus:`, `doc:`, `ci:`, `build:`, `policy:`,
+  `contrib:`. Doc-only commits use a `[skip ci]` suffix.
+- Release notes: [doc/release-notes-rincoin.md](doc/release-notes-rincoin.md) is
+  the single Rincoin release history. Upstream notes under
+  `doc/bitcoin-release-notes/` and `doc/litecoin-release-notes/` are historical
+  reference only and are not Rincoin's.
+- Line endings: `.gitattributes` forces LF for shell, Python, autotools, and
+  sanitizer-suppression files. Windows checkouts otherwise break the CI runners.
+- `tmp/` is deliberately gitignored local scratch space. Never commit anything
+  from it and never reference its contents from tracked files.
