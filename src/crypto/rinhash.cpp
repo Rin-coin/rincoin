@@ -14,9 +14,21 @@ const char* argon2_get_impl_name(void);
 int argon2_dispatch_selftest_failed(void);
 }
 #include <span.h> // MakeUCharSpan を使うなら必要
+#include <util/syncperf.h>
+#include <atomic>
+#include <chrono>
 #include <stdexcept>
 #include <string>
 
+#ifdef ENABLE_SYNC_PERF
+static std::atomic<uint64_t> g_rinhash_calls{0};
+static std::atomic<uint64_t> g_rinhash_nanos{0};
+
+RinHashStats GetRinHashStats()
+{
+    return {g_rinhash_calls.load(std::memory_order_relaxed), g_rinhash_nanos.load(std::memory_order_relaxed)};
+}
+#endif
 
 //! Select the Argon2 implementation (with its self-test) exactly once, before the first
 //! hash, even when the first hashes are computed concurrently: a function-local static
@@ -38,6 +50,7 @@ std::string RinHashImplementation()
 uint256 RinHash(const CBlockHeader& block)
 {
     EnsureArgon2Dispatch();
+    SYNC_PERF(const auto rinhash_start = std::chrono::steady_clock::now();)
     // Fixed RinHash Argon2d parameters.
     static const std::string kSalt = "RinCoinSalt";
     constexpr uint32_t kTCost = 2;
@@ -78,5 +91,9 @@ uint256 RinHash(const CBlockHeader& block)
     uint8_t sha3_out[32];
     SHA3_256().Write(Span<const unsigned char>(argon2_out, 32)).Finalize(sha3_out);
 
+#ifdef ENABLE_SYNC_PERF
+    g_rinhash_calls.fetch_add(1, std::memory_order_relaxed);
+    g_rinhash_nanos.fetch_add(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - rinhash_start).count(), std::memory_order_relaxed);
+#endif
     return uint256(std::vector<unsigned char>(sha3_out, sha3_out + 32));
 }

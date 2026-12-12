@@ -292,6 +292,7 @@ BITCOIN_CORE_H = \
   util/settings.h \
   util/spanparsing.h \
   util/string.h \
+  util/syncperf.h \
   util/system.h \
   util/threadnames.h \
   util/time.h \

@@ -10,10 +10,12 @@
 #include <util/strencodings.h>
 #include <crypto/common.h>
 #include "crypto/rinhash.h"
+#include <util/syncperf.h>
 #include <streams.h>
 #include <version.h>
 
 #include <array>
+#include <atomic>
 #include <cstring>
 #include <mutex>
 
@@ -55,6 +57,10 @@ CacheShard* Shards()
     return shards;
 }
 
+#ifdef ENABLE_SYNC_PERF
+std::atomic<uint64_t> g_cache_hits{0};
+std::atomic<uint64_t> g_cache_misses{0};
+#endif
 
 uint64_t ReadLE64Bytes(const unsigned char* p)
 {
@@ -82,10 +88,12 @@ uint256 CachedRinHash(const CBlockHeader& header)
     {
         std::lock_guard<std::mutex> lock(shard.mutex);
         if (slot.used && std::memcmp(slot.key, key, HEADER_SIZE) == 0) {
+            SYNC_PERF(g_cache_hits.fetch_add(1, std::memory_order_relaxed);)
             return slot.hash;
         }
     }
 
+    SYNC_PERF(g_cache_misses.fetch_add(1, std::memory_order_relaxed);)
     const uint256 hash = RinHash(header);
 
     {
@@ -99,6 +107,12 @@ uint256 CachedRinHash(const CBlockHeader& header)
 
 } // namespace
 
+#ifdef ENABLE_SYNC_PERF
+BlockHashCacheStats GetBlockHashCacheStats()
+{
+    return {g_cache_hits.load(std::memory_order_relaxed), g_cache_misses.load(std::memory_order_relaxed)};
+}
+#endif
 
 uint256 CBlockHeader::GetHash() const
 {

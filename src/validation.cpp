@@ -6,6 +6,10 @@
 #include <validation.h>
 
 #include <util/parallel_for.h>
+#include <util/syncperf.h>
+#ifdef ENABLE_SYNC_PERF
+#include <crypto/rinhash.h>
+#endif
 
 #include <arith_uint256.h>
 #include <chain.h>
@@ -2865,6 +2869,55 @@ static int64_t nTimeConnectTotal = 0;
 static int64_t nTimeFlush = 0;
 static int64_t nTimeChainState = 0;
 static int64_t nTimePostConnect = 0;
+#ifdef ENABLE_SYNC_PERF
+// SYNC-PERF measurement: ProcessNewBlock split (network sync path).
+static std::atomic<int64_t> nTimePnbCheck{0};
+static std::atomic<int64_t> nTimePnbAccept{0};
+static std::atomic<int64_t> nTimePnbLockWait{0};
+static std::atomic<int64_t> nTimePnbActivate{0};
+static std::atomic<int64_t> nPnbCalls{0};
+// ActivateBestChain: waiting for the validation-interface queue and for cs_main.
+static std::atomic<int64_t> nTimeAbcQueueWait{0};
+static std::atomic<int64_t> nTimeAbcLockWait{0};
+
+/** One summary line per 10,000 connected blocks: where the time went. */
+static void LogSyncPerf(const CBlockIndex* pindex)
+{
+    struct Snap {
+        int64_t wall_us{0}, blocks{0}, read{0}, check{0}, forks{0}, connect{0}, verify{0}, index{0}, callbacks{0},
+            connect_total{0}, flush{0}, chainstate{0}, post{0}, pnb_check{0}, pnb_accept{0}, pnb_lock{0}, pnb_act{0}, pnb_calls{0}, abc_queue{0}, abc_lock{0};
+        uint64_t rh_calls{0}, rh_nanos{0}, cache_hits{0};
+    };
+    static Snap last;
+    static bool init = false;
+    Snap now;
+    now.wall_us = GetTimeMicros();
+    now.blocks = nBlocksTotal;
+    now.read = nTimeReadFromDisk; now.check = nTimeCheck; now.forks = nTimeForks; now.connect = nTimeConnect;
+    now.verify = nTimeVerify; now.index = nTimeIndex; now.callbacks = nTimeCallbacks; now.connect_total = nTimeConnectTotal;
+    now.flush = nTimeFlush; now.chainstate = nTimeChainState; now.post = nTimePostConnect;
+    now.pnb_check = nTimePnbCheck; now.pnb_accept = nTimePnbAccept; now.pnb_lock = nTimePnbLockWait; now.pnb_act = nTimePnbActivate; now.pnb_calls = nPnbCalls; now.abc_queue = nTimeAbcQueueWait; now.abc_lock = nTimeAbcLockWait;
+    const RinHashStats rh = GetRinHashStats();
+    now.rh_calls = rh.calls; now.rh_nanos = rh.nanos;
+    now.cache_hits = GetBlockHashCacheStats().hits;
+    if (!init) { last = now; init = true; return; }
+    if (pindex->nHeight % 10000 != 0) return;
+    const int64_t n = std::max<int64_t>(1, now.blocks - last.blocks);
+    const double wall = (now.wall_us - last.wall_us) * MICRO;
+    auto ms = [&](int64_t a, int64_t b) { return (a - b) * MILLI / n; };
+    LogPrintf("SYNC-PERF: height=%d blocks=%d wall=%.1fs (%.0f blk/s, %.3fms/blk) rinhash=%.2f/blk %.3fms/blk(cpu) cachehits=%.2f/blk | "
+              "per blk ms: read=%.3f connect=%.3f [sanity=%.3f forks=%.3f txs=%.3f verify=%.3f index=%.3f cb=%.3f] flush=%.3f chainstate=%.3f post=%.3f | "
+              "pnb calls=%d check=%.3f lockwait=%.3f accept=%.3f activate=%.3f | abc queuewait=%.3f lockwait=%.3f\n",
+        pindex->nHeight, n, wall, n / std::max(wall, 1e-9), wall * 1000.0 / n,
+        double(now.rh_calls - last.rh_calls) / n, (now.rh_nanos - last.rh_nanos) / 1e6 / n, double(now.cache_hits - last.cache_hits) / n,
+        ms(now.read, last.read), ms(now.connect_total, last.connect_total), ms(now.check, last.check), ms(now.forks, last.forks),
+        ms(now.connect, last.connect), ms(now.verify, last.verify), ms(now.index, last.index), ms(now.callbacks, last.callbacks),
+        ms(now.flush, last.flush), ms(now.chainstate, last.chainstate), ms(now.post, last.post),
+        now.pnb_calls - last.pnb_calls, ms(now.pnb_check, last.pnb_check), ms(now.pnb_lock, last.pnb_lock), ms(now.pnb_accept, last.pnb_accept), ms(now.pnb_act, last.pnb_act),
+        ms(now.abc_queue, last.abc_queue), ms(now.abc_lock, last.abc_lock));
+    last = now;
+}
+#endif // ENABLE_SYNC_PERF
 
 struct PerBlockConnectTrace {
     CBlockIndex* pindex = nullptr;
@@ -2981,6 +3034,7 @@ bool CChainState::ConnectTip(BlockValidationState& state, const CChainParams& ch
     int64_t nTime6 = GetTimeMicros(); nTimePostConnect += nTime6 - nTime5; nTimeTotal += nTime6 - nTime1;
     LogPrint(BCLog::BENCH, "  - Connect postprocess: %.2fms [%.2fs (%.2fms/blk)]\n", (nTime6 - nTime5) * MILLI, nTimePostConnect * MICRO, nTimePostConnect * MILLI / nBlocksTotal);
     LogPrint(BCLog::BENCH, "- Connect block: %.2fms [%.2fs (%.2fms/blk)]\n", (nTime6 - nTime1) * MILLI, nTimeTotal * MICRO, nTimeTotal * MILLI / nBlocksTotal);
+    SYNC_PERF(LogSyncPerf(pindexNew);)
 
     // The MWEB body is not committed by the block hash and is only fully
     // checked while connecting it to the MWEB UTXO set. AcceptBlock therefore
@@ -3220,11 +3274,14 @@ bool CChainState::ActivateBestChain(BlockValidationState &state, const CChainPar
         // Note that if a validationinterface callback ends up calling
         // ActivateBestChain this may lead to a deadlock! We should
         // probably have a DEBUG_LOCKORDER test for this in the future.
+        SYNC_PERF(const int64_t abc_t0 = GetTimeMicros();)
         LimitValidationInterfaceQueue();
+        SYNC_PERF(const int64_t abc_t1 = GetTimeMicros(); nTimeAbcQueueWait += abc_t1 - abc_t0;)
 
         {
             LOCK(cs_main);
             LOCK(m_mempool.cs); // Lock transaction pool for at least as long as it takes for connectTrace to be consumed
+            SYNC_PERF(nTimeAbcLockWait += GetTimeMicros() - abc_t1;)
             CBlockIndex* starting_tip = m_chain.Tip();
             bool blocks_connected = false;
             do {
@@ -4511,15 +4568,19 @@ bool ChainstateManager::ProcessNewBlock(const CChainParams& chainparams, const s
 
         // CheckBlock() does not support multi-threaded block validation because CBlock::fChecked can cause data race.
         // Therefore, the following critical section must include the CheckBlock() call as well.
+        SYNC_PERF(const int64_t pnb_t0 = GetTimeMicros();)
         LOCK(cs_main);
+        SYNC_PERF(const int64_t pnb_t1 = GetTimeMicros(); nTimePnbLockWait += pnb_t1 - pnb_t0; nPnbCalls++;)
 
         // Ensure that CheckBlock() passes before calling AcceptBlock, as
         // belt-and-suspenders.
         bool ret = CheckBlock(*pblock, state, chainparams.GetConsensus());
+        SYNC_PERF(const int64_t pnb_t2 = GetTimeMicros(); nTimePnbCheck += pnb_t2 - pnb_t1;)
         if (ret) {
             // Store to disk
             ret = ::ChainstateActive().AcceptBlock(pblock, state, chainparams, &pindex, fForceProcessing, nullptr, fNewBlock);
         }
+        SYNC_PERF(nTimePnbAccept += GetTimeMicros() - pnb_t2;)
         if (!ret) {
             GetMainSignals().BlockChecked(*pblock, state);
             return error("%s: AcceptBlock FAILED (%s)", __func__, state.ToString());
@@ -4529,8 +4590,10 @@ bool ChainstateManager::ProcessNewBlock(const CChainParams& chainparams, const s
     NotifyHeaderTip();
 
     BlockValidationState state; // Only used to report errors, not invalidity - ignore it
+    SYNC_PERF(const int64_t pnb_t3 = GetTimeMicros();)
     if (!::ChainstateActive().ActivateBestChain(state, chainparams, pblock))
         return error("%s: ActivateBestChain failed (%s)", __func__, state.ToString());
+    SYNC_PERF(nTimePnbActivate += GetTimeMicros() - pnb_t3;)
 
     return true;
 }
@@ -4767,8 +4830,10 @@ bool BlockManager::LoadBlockIndex(
     CBlockTreeDB& blocktree,
     std::set<CBlockIndex*, CBlockIndexWorkComparator>& block_index_candidates)
 {
+    SYNC_PERF(const int64_t li_t0 = GetTimeMicros();)
     if (!blocktree.LoadBlockIndexGuts(consensus_params, [this](const uint256& hash) EXCLUSIVE_LOCKS_REQUIRED(cs_main) { return this->InsertBlockIndex(hash); }, m_entries_before_s6b_rules))
         return false;
+    SYNC_PERF(const int64_t li_t1 = GetTimeMicros();)
 
     // Calculate nChainWork
     std::vector<std::pair<int, CBlockIndex*> > vSortedByHeight;
@@ -4813,6 +4878,7 @@ bool BlockManager::LoadBlockIndex(
         if (pindex->IsValid(BLOCK_VALID_TREE) && (pindexBestHeader == nullptr || CBlockIndexWorkComparator()(pindexBestHeader, pindex)))
             pindexBestHeader = pindex;
     }
+    SYNC_PERF(LogPrintf("LOADINDEX-PERF: guts=%dms chainwork+links=%dms\n", (li_t1 - li_t0) / 1000, (GetTimeMicros() - li_t1) / 1000);)
 
     return true;
 }
@@ -5478,6 +5544,11 @@ void LoadExternalBlockFile(const CChainParams& chainparams, FILE* fileIn, FlatFi
     int64_t nStart = GetTimeMillis();
 
     int nLoaded = 0;
+#ifdef ENABLE_SYNC_PERF
+    int64_t t_deser = 0, t_hash = 0, t_lock = 0, t_accept = 0, t_ooo = 0, t_genesis = 0;
+    int n_ooo_deferred = 0, n_ooo_processed = 0;
+    const RinHashStats rh_start = GetRinHashStats();
+#endif
     try {
         // This takes over fileIn and calls fclose() on it in the CBufferedFile destructor
         CBufferedFile blkdat(fileIn, 2 * MAX_BLOCK_SERIALIZED_SIZE_WITH_MWEB, MAX_BLOCK_SERIALIZED_SIZE_WITH_MWEB + 8, SER_DISK, CLIENT_VERSION);
@@ -5511,20 +5582,25 @@ void LoadExternalBlockFile(const CChainParams& chainparams, FILE* fileIn, FlatFi
                 if (dbp)
                     dbp->nPos = nBlockPos;
                 blkdat.SetLimit(nBlockPos + nSize);
+                SYNC_PERF(const int64_t le_t0 = GetTimeMicros();)
                 std::shared_ptr<CBlock> pblock = std::make_shared<CBlock>();
                 CBlock& block = *pblock;
                 blkdat >> block;
                 nRewind = blkdat.GetPos();
+                SYNC_PERF(const int64_t le_t1 = GetTimeMicros(); t_deser += le_t1 - le_t0;)
 
                 uint256 hash = block.GetHash();
+                SYNC_PERF(const int64_t le_t2 = GetTimeMicros(); t_hash += le_t2 - le_t1;)
                 {
                     LOCK(cs_main);
+                    SYNC_PERF(t_lock += GetTimeMicros() - le_t2;)
                     // detect out of order blocks, and store them for later
                     if (hash != chainparams.GetConsensus().hashGenesisBlock && !LookupBlockIndex(block.hashPrevBlock)) {
                         LogPrint(BCLog::REINDEX, "%s: Out of order block %s, parent %s not known\n", __func__, hash.ToString(),
                                 block.hashPrevBlock.ToString());
                         if (dbp)
                             mapBlocksUnknownParent.insert(std::make_pair(block.hashPrevBlock, *dbp));
+                        SYNC_PERF(n_ooo_deferred++;)
                         continue;
                     }
 
@@ -5532,9 +5608,11 @@ void LoadExternalBlockFile(const CChainParams& chainparams, FILE* fileIn, FlatFi
                     CBlockIndex* pindex = LookupBlockIndex(hash);
                     if (!pindex || (pindex->nStatus & BLOCK_HAVE_DATA) == 0) {
                       BlockValidationState state;
+                      SYNC_PERF(const int64_t le_t3 = GetTimeMicros();)
                       if (::ChainstateActive().AcceptBlock(pblock, state, chainparams, nullptr, true, dbp, nullptr)) {
                           nLoaded++;
                       }
+                      SYNC_PERF(t_accept += GetTimeMicros() - le_t3;)
                       if (state.IsError()) {
                           break;
                       }
@@ -5545,15 +5623,18 @@ void LoadExternalBlockFile(const CChainParams& chainparams, FILE* fileIn, FlatFi
 
                 // Activate the genesis block so normal node progress can continue
                 if (hash == chainparams.GetConsensus().hashGenesisBlock) {
+                    SYNC_PERF(const int64_t le_tg = GetTimeMicros();)
                     BlockValidationState state;
                     if (!ActivateBestChain(state, chainparams, nullptr)) {
                         break;
                     }
+                    SYNC_PERF(t_genesis += GetTimeMicros() - le_tg;)
                 }
 
                 NotifyHeaderTip();
 
                 // Recursively process earlier encountered successors of this block
+                SYNC_PERF(const int64_t le_t4 = GetTimeMicros();)
                 std::deque<uint256> queue;
                 queue.push_back(hash);
                 while (!queue.empty()) {
@@ -5574,12 +5655,14 @@ void LoadExternalBlockFile(const CChainParams& chainparams, FILE* fileIn, FlatFi
                                 nLoaded++;
                                 queue.push_back(pblockrecursive->GetHash());
                             }
+                            SYNC_PERF(n_ooo_processed++;)
                         }
                         range.first++;
                         mapBlocksUnknownParent.erase(it);
                         NotifyHeaderTip();
                     }
                 }
+                SYNC_PERF(t_ooo += GetTimeMicros() - le_t4;)
             } catch (const std::exception& e) {
                 LogPrintf("%s: Deserialize or I/O error - %s\n", __func__, e.what());
             }
@@ -5588,6 +5671,14 @@ void LoadExternalBlockFile(const CChainParams& chainparams, FILE* fileIn, FlatFi
         AbortNode(std::string("System error: ") + e.what());
     }
     LogPrintf("Loaded %i blocks from external file in %dms\n", nLoaded, GetTimeMillis() - nStart);
+#ifdef ENABLE_SYNC_PERF
+    const RinHashStats rh_end = GetRinHashStats();
+    LogPrintf("REINDEX-PERF: loaded=%d ms total=%d deserialize=%d gethash=%d lockwait=%d accept=%d out_of_order=%d (deferred=%d processed=%d) genesis_activate=%d rinhash=%u (%.2f/blk, %.0fms cpu) unknown_parent_pending=%u\n",
+        nLoaded, GetTimeMillis() - nStart, t_deser / 1000, t_hash / 1000, t_lock / 1000, t_accept / 1000, t_ooo / 1000,
+        n_ooo_deferred, n_ooo_processed, t_genesis / 1000, (unsigned)(rh_end.calls - rh_start.calls),
+        nLoaded ? double(rh_end.calls - rh_start.calls) / nLoaded : 0.0, (rh_end.nanos - rh_start.nanos) / 1e6,
+        (unsigned)mapBlocksUnknownParent.size());
+#endif // ENABLE_SYNC_PERF
 }
 
 void CChainState::CheckBlockIndex(const Consensus::Params& consensusParams)

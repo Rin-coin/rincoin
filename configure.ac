@@ -296,6 +296,16 @@ AC_ARG_ENABLE([debug],
     [enable_debug=$enableval],
     [enable_debug=no])
 
+dnl Rincoin: sync and reindex timing instrumentation (benchmarking builds only)
+AC_ARG_ENABLE([sync-perf],
+    [AS_HELP_STRING([--enable-sync-perf],
+                    [compile in the sync and reindex timing instrumentation that logs SYNC-PERF, REINDEX-PERF and LOADINDEX-PERF lines (default is no)])],
+    [enable_sync_perf=$enableval],
+    [enable_sync_perf=no])
+if test "x$enable_sync_perf" = xyes; then
+  AC_DEFINE([ENABLE_SYNC_PERF], [1], [Define this symbol to compile in the sync and reindex timing instrumentation])
+fi
+
 dnl Enable different -fsanitize options
 AC_ARG_WITH([sanitizers],
     [AS_HELP_STRING([--with-sanitizers],
@@ -1830,6 +1840,7 @@ if test x$use_tests != xno; then
     echo "    with fuzz   = $enable_fuzz"
 fi
 echo "  with bench    = $use_bench"
+echo "  sync perf log = $enable_sync_perf"
 echo "  with upnp     = $use_upnp"
 echo "  use asm       = $use_asm"
 echo "  sanitizers    = $use_sanitizers"

@@ -18,6 +18,7 @@
 #include <util/translation.h>
 #include <util/vector.h>
 #include <util/parallel_for.h>
+#include <util/syncperf.h>
 
 #include <stdint.h>
 
@@ -302,7 +303,12 @@ bool CBlockTreeDB::LoadBlockIndexGuts(const Consensus::Params& consensusParams, 
     std::vector<uint256> hashes;
     chunk.reserve(CHUNK);
     bool done = false;
+#ifdef ENABLE_SYNC_PERF
+    int64_t t_read = 0, t_hash = 0, t_insert = 0;
+    size_t n_total = 0;
+#endif
     while (!done) {
+        SYNC_PERF(const int64_t lt0 = GetTimeMicros();)
         chunk.clear();
         while (chunk.size() < CHUNK) {
             if (!pcursor->Valid()) { done = true; break; }
@@ -317,6 +323,7 @@ bool CBlockTreeDB::LoadBlockIndexGuts(const Consensus::Params& consensusParams, 
             pcursor->Next();
         }
 
+        SYNC_PERF(const int64_t lt1 = GetTimeMicros(); t_read += lt1 - lt0;)
         hashes.assign(chunk.size(), uint256());
         std::vector<uint8_t> pow_ok(chunk.size(), 0); // not vector<bool>: written concurrently
         ParallelFor(chunk.size(), 32, 64, [&](size_t i) {
@@ -332,6 +339,7 @@ bool CBlockTreeDB::LoadBlockIndexGuts(const Consensus::Params& consensusParams, 
             hashes[i] = RinHash(header);
             pow_ok[i] = CheckProofOfWork(hashes[i], chunk[i].nBits, consensusParams) ? 1 : 0;
         });
+        SYNC_PERF(const int64_t lt2 = GetTimeMicros(); t_hash += lt2 - lt1;)
 
         for (size_t i = 0; i < chunk.size(); ++i) {
             const CDiskBlockIndex& diskindex = chunk[i];
@@ -360,7 +368,9 @@ bool CBlockTreeDB::LoadBlockIndexGuts(const Consensus::Params& consensusParams, 
                 entries_before_s6b_rules.push_back(pindexNew);
             }
         }
+        SYNC_PERF(t_insert += GetTimeMicros() - lt2; n_total += chunk.size();)
     }
+    SYNC_PERF(LogPrintf("LOADINDEX-PERF: entries=%u read=%dms hash+pow=%dms insert=%dms\n", (unsigned)n_total, t_read / 1000, t_hash / 1000, t_insert / 1000);)
 
     return true;
 }
