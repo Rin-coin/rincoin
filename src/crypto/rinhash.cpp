@@ -7,12 +7,37 @@
 #include "crypto/blake3/blake3.h"
 #include "crypto/sha3.h"
 #include "crypto/argon2/include/argon2.h"
+// From crypto/argon2/argon2_dispatch.h (not included: it needs the argon2-internal include path).
+extern "C" {
+void argon2_dispatch_init(void);
+const char* argon2_get_impl_name(void);
+int argon2_dispatch_selftest_failed(void);
+}
 #include <span.h> // MakeUCharSpan を使うなら必要
 #include <stdexcept>
 #include <string>
 
+
+//! Select the Argon2 implementation (with its self-test) exactly once, before the first
+//! hash, even when the first hashes are computed concurrently: a function-local static
+//! is initialized thread-safely and other threads wait for it.
+static void EnsureArgon2Dispatch()
+{
+    static const bool ready = (argon2_dispatch_init(), true);
+    (void)ready;
+}
+
+std::string RinHashImplementation()
+{
+    EnsureArgon2Dispatch();
+    std::string name = argon2_get_impl_name();
+    if (argon2_dispatch_selftest_failed()) name += " (optimized implementation failed the self-test)";
+    return name;
+}
+
 uint256 RinHash(const CBlockHeader& block)
 {
+    EnsureArgon2Dispatch();
     // Fixed RinHash Argon2d parameters.
     static const std::string kSalt = "RinCoinSalt";
     constexpr uint32_t kTCost = 2;

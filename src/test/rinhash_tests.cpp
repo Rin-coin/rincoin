@@ -14,6 +14,17 @@
 #include <util/strencodings.h>
 #include <version.h>
 
+#include <string>
+#include <vector>
+
+// From crypto/argon2/argon2_dispatch.h (not included: it needs the argon2-internal include
+// path). The implementation ids are the values of argon2_impl_type_t.
+extern "C" {
+void argon2_set_impl(int impl);
+int argon2_get_best_impl(void);
+const char* argon2_get_impl_name(void);
+}
+
 BOOST_FIXTURE_TEST_SUITE(rinhash_tests, BasicTestingSetup)
 
 namespace {
@@ -95,6 +106,42 @@ BOOST_AUTO_TEST_CASE(rinhash_peer_proto_floor_params)
         BOOST_CHECK_EQUAL(consensus.MinPeerProtoVersionFloorAt(c.height), c.floor);
         BOOST_CHECK_EQUAL(consensus.MinPeerProtoVersionFloorAt(c.height + 1), c.floor);
     }
+}
+
+BOOST_AUTO_TEST_CASE(rinhash_argon2_implementations_match_reference)
+{
+    // Every optimized Argon2 implementation this CPU and build support must give the
+    // reference result. Values of argon2_impl_type_t.
+    constexpr int IMPL_REF = 0, IMPL_SSSE3 = 2, IMPL_AVX2 = 3, IMPL_AVX512 = 4, IMPL_AUTO = 5;
+
+    std::vector<CBlockHeader> headers;
+    CBlockHeader h = MakeFixedHeader();
+    for (uint32_t i = 0; i < 200; ++i) {
+        h.nNonce = static_cast<uint32_t>(uint64_t{0x9e3779b9u} * (i + 1));
+        h.nTime = 1750000000 + 37 * i;
+        h.hashPrevBlock = RinHash(h); // vary all bytes of the input from header to header
+        headers.push_back(h);
+    }
+
+    argon2_set_impl(IMPL_REF);
+    BOOST_REQUIRE_EQUAL(argon2_get_best_impl(), IMPL_REF);
+    std::vector<uint256> expected;
+    for (const CBlockHeader& header : headers) expected.push_back(RinHash(header));
+
+    std::string tested;
+    for (const int impl : {IMPL_SSSE3, IMPL_AVX2, IMPL_AVX512}) {
+        argon2_set_impl(IMPL_REF);
+        argon2_set_impl(impl);
+        if (argon2_get_best_impl() != impl) continue; // not built or not supported by this CPU
+        tested += std::string(" ") + argon2_get_impl_name();
+        for (size_t i = 0; i < headers.size(); ++i) {
+            BOOST_CHECK_EQUAL(RinHash(headers[i]).GetHex(), expected[i].GetHex());
+        }
+    }
+    argon2_set_impl(IMPL_AUTO);
+    BOOST_TEST_MESSAGE("Argon2 implementations checked against the reference:" + (tested.empty() ? std::string(" none") : tested));
+    BOOST_CHECK_EQUAL(RinHash(MakeFixedHeader()).GetHex(),
+        "02b229adf0a67d35cfd176d5ee46b750ca698b97e1edc479787090856ca33222");
 }
 
 BOOST_AUTO_TEST_SUITE_END()

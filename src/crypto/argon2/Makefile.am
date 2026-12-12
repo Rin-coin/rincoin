@@ -45,6 +45,26 @@ noinst_HEADERS = \
 AM_CFLAGS = -O2 -fPIC
 AM_CPPFLAGS = -I$(srcdir)/include -I$(srcdir)/blake2
 
+# Runtime dispatch (argon2_dispatch.c) may only select implementations that are built.
+# Every binary links libargon2.a (some only through CRYPTO_LIBS), so each dispatched
+# SIMD object must be inside it. argon2_dispatch_init checks the selected implementation
+# against the reference one before first use.
+libargon2_a_CPPFLAGS = $(AM_CPPFLAGS)
+libargon2_a_LIBADD =
+if ENABLE_SSE41
+libargon2_a_CPPFLAGS += -DENABLE_SSSE3
+libargon2_a_LIBADD += libargon2_ssse3_a-argon2_ssse3.$(OBJEXT)
+endif
+if ENABLE_AVX2
+libargon2_a_CPPFLAGS += -DENABLE_AVX2
+libargon2_a_LIBADD += libargon2_avx2_a-argon2_avx2.$(OBJEXT)
+endif
+if ENABLE_AVX512F
+libargon2_a_CPPFLAGS += -DENABLE_AVX512
+libargon2_a_LIBADD += libargon2_avx512_a-argon2_avx512.$(OBJEXT)
+endif
+libargon2_a_DEPENDENCIES = $(libargon2_a_LIBADD)
+
 # SSSE3 optimized library (128-bit SIMD)
 libargon2_ssse3_a_CFLAGS = $(AM_CFLAGS) -mssse3
 libargon2_ssse3_a_CPPFLAGS = $(AM_CPPFLAGS) -DENABLE_SSSE3

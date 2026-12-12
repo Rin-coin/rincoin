@@ -5,11 +5,15 @@
 #define RINHASH_H
 
 #include "uint256.h"
+#include <string>
 #include "primitives/block.h"
 
 //! Compute RinHash (BLAKE3 -> Argon2d -> SHA3-256) for a block header using the
 //! network's fixed Argon2d parameters (t_cost=2, m_cost=64, lanes=1,
 //! salt="RinCoinSalt").
 uint256 RinHash(const CBlockHeader& block);
+
+//! Name of the Argon2 implementation RinHash uses on this CPU (after its self-test).
+std::string RinHashImplementation();
 
 #endif // RINHASH_H

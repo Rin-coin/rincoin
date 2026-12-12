@@ -11,6 +11,8 @@
 
 #include <init.h>
 
+#include <crypto/rinhash.h>
+
 #include <addrman.h>
 #include <amount.h>
 #include <banman.h>
@@ -1281,6 +1283,7 @@ bool AppInitSanityChecks()
     // Initialize elliptic curve code
     std::string sha256_algo = SHA256AutoDetect();
     LogPrintf("Using the '%s' SHA256 implementation\n", sha256_algo);
+    LogPrintf("RinHash: using the %s Argon2 implementation\n", RinHashImplementation());
     RandomInit();
     ECC_Start();
     globalVerifyHandle.reset(new ECCVerifyHandle());

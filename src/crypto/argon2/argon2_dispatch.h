@@ -73,6 +73,12 @@ ARGON2_PUBLIC const char *argon2_get_impl_name(void);
 ARGON2_PUBLIC void argon2_dispatch_init(void);
 
 /*
+ * Non-zero if the best implementation for this CPU failed the self-test against the
+ * reference implementation at initialization (the reference is then used).
+ */
+ARGON2_PUBLIC int argon2_dispatch_selftest_failed(void);
+
+/*
  * Force a specific implementation (for testing/debugging)
  * Set to ARGON2_IMPL_REF to force reference implementation
  * Set to ARGON2_IMPL_COUNT to auto-detect (default)
