@@ -10,7 +10,7 @@ For Rincoin consensus and network behaviour, the **source code is authoritative*
 
 Rincoin Core is the Rincoin client and it builds the backbone of the network. It downloads and, by default, stores the entire history of Rincoin transactions, which requires approximately 1 gigabyte of disk space (August 2026). Depending on the speed of your computer and network connection, the synchronization process can take anywhere from a few hours to a day or more - the whole blockchain must be downloaded and hashes of all blocks checked first.
 
-To download Rincoin Core, visit [releases](https://github.com/rincoin-community/rincoin-core/releases).
+To download Rincoin Core, visit [releases](https://github.com/rincoin-community/rincoin-core/releases). Releases up to 1.2.0 were published in that repository; this link will point here once the first release is published from this repository.
 
 ### Running
 

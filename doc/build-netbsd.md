@@ -22,7 +22,7 @@ libtool
 pkg-config
 python37
 
-git clone https://github.com/rincoin-community/rincoin-core.git
+git clone https://github.com/Rin-coin/rincoin.git
 ```
 
 See [dependencies.md](dependencies.md) for a complete overview.

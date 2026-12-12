@@ -16,7 +16,7 @@ pkg_add autoconf # (select highest version, e.g. 2.69)
 pkg_add automake # (select highest version, e.g. 1.16)
 pkg_add python # (select highest version, e.g. 3.8)
 
-git clone https://github.com/rincoin-community/rincoin-core.git
+git clone https://github.com/Rin-coin/rincoin.git
 ```
 
 See [dependencies.md](dependencies.md) for a complete overview.
