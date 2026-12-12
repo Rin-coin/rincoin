@@ -127,6 +127,10 @@ public:
     //! Construct a new BlockFilter of the specified type from a block.
     BlockFilter(BlockFilterType filter_type, const CBlock& block, const CBlockUndo& block_undo);
 
+    //! As above with the block hash supplied by a caller that already knows it (Rincoin:
+    //! the block hash is the memory-hard RinHash, so it is not recomputed needlessly).
+    BlockFilter(BlockFilterType filter_type, const CBlock& block, const CBlockUndo& block_undo, const uint256& block_hash);
+
     BlockFilterType GetFilterType() const { return m_filter_type; }
     const uint256& GetBlockHash() const { return m_block_hash; }
     const GCSFilter& GetFilter() const { return m_filter; }

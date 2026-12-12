@@ -1454,6 +1454,10 @@ void PeerManager::UpdatedBlockTip(const CBlockIndex *pindexNew, const CBlockInde
 void PeerManager::BlockChecked(const CBlock& block, const BlockValidationState& state) {
     LOCK(cs_main);
 
+    // Everything below acts only on blocks with an entry in mapBlockSource. With no
+    // entries (reindex, import, blocks connected from disk) skip the RinHash of the block.
+    if (mapBlockSource.empty()) return;
+
     const uint256 hash(block.GetHash());
     std::map<uint256, std::pair<NodeId, bool>>::iterator it = mapBlockSource.find(hash);
 
@@ -2198,10 +2202,10 @@ void PeerManager::ProcessHeadersMessage(CNode& pfrom, const std::vector<CBlockHe
         PrecomputeHeaderHashes(headers, precomputed_hashes, precomputed_pow_hashes);
         auto t_precompute_end = std::chrono::steady_clock::now();
         int64_t precompute_us = std::chrono::duration_cast<std::chrono::microseconds>(t_precompute_end - t_precompute).count();
-        LogPrint(BCLog::BENCH, "HEADERSYNC-PERF: precompute=%d hdrs, %lldus (%lldus/hdr) using %u threads\n",
+        LogPrint(BCLog::BENCH, "HEADERSYNC-PERF: precompute=%d hdrs, %lldus (%lldus/hdr) using up to %u threads\n",
                   (int)headers.size(), precompute_us,
                   (headers.size() > 0 ? precompute_us / (int64_t)headers.size() : 0),
-                  std::max(1u, (unsigned int)std::thread::hardware_concurrency()));
+                  std::min(16u, std::max(1u, (unsigned int)std::thread::hardware_concurrency())));
     }
 
     {

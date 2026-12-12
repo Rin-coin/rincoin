@@ -5,6 +5,8 @@
 
 #include <validation.h>
 
+#include <util/parallel_for.h>
+
 #include <arith_uint256.h>
 #include <chain.h>
 #include <chainparams.h>
@@ -1299,7 +1301,7 @@ static bool WriteBlockToDisk(const CBlock& block, FlatFilePos& pos, const CMessa
     return true;
 }
 
-bool ReadBlockFromDisk(CBlock& block, const FlatFilePos& pos, const Consensus::Params& consensusParams)
+bool ReadBlockFromDisk(CBlock& block, const FlatFilePos& pos, const Consensus::Params& consensusParams, bool check_pow)
 {
     block.SetNull();
 
@@ -1317,7 +1319,7 @@ bool ReadBlockFromDisk(CBlock& block, const FlatFilePos& pos, const Consensus::P
     }
 
     // Check the header
-    if (!CheckProofOfWork(block.GetPoWHash(), block.nBits, consensusParams))
+    if (check_pow && !CheckProofOfWork(block.GetPoWHash(), block.nBits, consensusParams))
         return error("ReadBlockFromDisk: Errors in block header at %s", pos.ToString());
 
     // Signet only: check block solution
@@ -1328,6 +1330,25 @@ bool ReadBlockFromDisk(CBlock& block, const FlatFilePos& pos, const Consensus::P
     return true;
 }
 
+/**
+ * True when all six header fields of `header` equal those of `index`. The block hash
+ * (= PoW hash) is a function of exactly these 80 bytes, and the hash of every block
+ * index entry was computed by RinHash from these fields, with its proof of work checked,
+ * when the entry was created (AcceptBlockHeader) or loaded (LoadBlockIndexGuts). So a
+ * match proves header.GetHash() == index.GetBlockHash() and a valid proof of work
+ * without recomputing the memory-hard hash.
+ */
+static bool HeaderMatchesIndex(const CBlockHeader& header, const CBlockIndex& index)
+{
+    const uint256 prev = index.pprev ? index.pprev->GetBlockHash() : uint256();
+    return header.nVersion == index.nVersion &&
+           header.hashPrevBlock == prev &&
+           header.hashMerkleRoot == index.hashMerkleRoot &&
+           header.nTime == index.nTime &&
+           header.nBits == index.nBits &&
+           header.nNonce == index.nNonce;
+}
+
 bool ReadBlockFromDisk(CBlock& block, const CBlockIndex* pindex, const Consensus::Params& consensusParams)
 {
     FlatFilePos blockPos;
@@ -1336,10 +1357,12 @@ bool ReadBlockFromDisk(CBlock& block, const CBlockIndex* pindex, const Consensus
         blockPos = pindex->GetBlockPos();
     }
 
-    if (!ReadBlockFromDisk(block, blockPos, consensusParams))
+    // Read without the per-read proof-of-work recomputation: comparing the header with
+    // the index entry gives the same guarantee (see HeaderMatchesIndex).
+    if (!ReadBlockFromDisk(block, blockPos, consensusParams, /*check_pow=*/false))
         return false;
-    if (block.GetHash() != pindex->GetBlockHash())
-        return error("ReadBlockFromDisk(CBlock&, CBlockIndex*): GetHash() doesn't match index for %s at %s",
+    if (!HeaderMatchesIndex(block, *pindex))
+        return error("ReadBlockFromDisk(CBlock&, CBlockIndex*): block header doesn't match index for %s at %s",
                 pindex->ToString(), pindex->GetBlockPos().ToString());
     return true;
 }
@@ -2177,7 +2200,8 @@ bool CChainState::ConnectBlock(const CBlock& block, BlockValidationState& state,
 {
     AssertLockHeld(cs_main);
     assert(pindex);
-    assert(*pindex->phashBlock == block.GetHash());
+    // Equivalent to *pindex->phashBlock == block.GetHash() without the memory-hard hash.
+    assert(HeaderMatchesIndex(block, *pindex));
     int64_t nTimeStart = GetTimeMicros();
 
     // Check it again in case a previous version let a bad block in
@@ -2193,7 +2217,9 @@ bool CChainState::ConnectBlock(const CBlock& block, BlockValidationState& state,
     // is enforced in ContextualCheckBlockHeader(); we wouldn't want to
     // re-enforce that rule here (at least until we make it impossible for
     // GetAdjustedTime() to go backward).
-    if (!CheckBlock(block, state, chainparams.GetConsensus(), !fJustCheck, !fJustCheck)) {
+    // The proof of work is not recomputed: the header matches pindex (asserted above),
+    // whose proof of work was checked when the entry was created or loaded.
+    if (!CheckBlock(block, state, chainparams.GetConsensus(), /*fCheckPOW=*/false, !fJustCheck)) {
         if (state.GetResult() == BlockValidationResult::BLOCK_MUTATED) {
             // We don't write down blocks to disk if they may have been
             // corrupted, so this should be impossible unless we're having hardware
@@ -2211,7 +2237,7 @@ bool CChainState::ConnectBlock(const CBlock& block, BlockValidationState& state,
 
     // Special case for the genesis block, skipping connection of its transactions
     // (its coinbase is unspendable)
-    if (block.GetHash() == chainparams.GetConsensus().hashGenesisBlock) {
+    if (pindex->GetBlockHash() == chainparams.GetConsensus().hashGenesisBlock) {
         if (!fJustCheck)
             view.SetBestBlock(pindex->GetBlockHash());
         return true;
@@ -4155,43 +4181,41 @@ bool BlockManager::AcceptBlockHeader(const CBlockHeader& block, BlockValidationS
 }
 
 // === Batch-parallel hash pre-computation ===
-// Pre-compute GetHash() and GetPoWHash() for all headers using a thread pool.
-// Each thread processes a non-overlapping slice; results go into separate vectors,
-// NOT into mutable CBlockHeader fields (unlike the old sync-improvements branch).
-// This is safe because GetHash()/GetPoWHash() are const, use stack/heap-local
-// state only, and each thread writes to disjoint vector indices.
+// Computes the block hash (= PoW hash, both RinHash) of every header in a batch.
+// - Headers already in the block index are not hashed: in a contiguous batch the hash
+//   of headers[i] is headers[i+1].hashPrevBlock, and when an index entry with that hash
+//   has the same six header fields, that hash was computed by RinHash from exactly these
+//   fields and its proof of work checked (HeaderMatchesIndex). Duplicate batches sent by
+//   several peers during header sync therefore cost almost nothing.
+// - The remaining headers are hashed once (GetPoWHash() is the same function) on a
+//   bounded number of threads.
+// Results go into separate vectors; each worker writes only its own indices.
 void PrecomputeHeaderHashes(const std::vector<CBlockHeader>& headers,
                            std::vector<uint256>& hashes,
                            std::vector<uint256>& powHashes)
 {
     const size_t N = headers.size();
-    hashes.resize(N);
-    powHashes.resize(N);
+    hashes.assign(N, uint256());
+    powHashes.assign(N, uint256());
     if (N == 0) return;
 
-    unsigned int nThreads = std::max(1u, (unsigned int)std::thread::hardware_concurrency());
-    if (nThreads > N) nThreads = (unsigned int)N;
-
-    std::vector<std::thread> threads;
-    threads.reserve(nThreads);
-
-    auto worker = [&](size_t start, size_t end) {
-        for (size_t i = start; i < end; i++) {
-            hashes[i] = headers[i].GetHash();
-            powHashes[i] = headers[i].GetPoWHash();
-        }
-    };
-
-    size_t chunk = (N + nThreads - 1) / nThreads;
-    for (unsigned int t = 0; t < nThreads; t++) {
-        size_t start = t * chunk;
-        size_t end = std::min(start + chunk, N);
-        if (start < end) {
-            threads.emplace_back(worker, start, end);
+    std::vector<uint8_t> known(N, 0); // not vector<bool>: written concurrently below
+    {
+        LOCK(cs_main);
+        for (size_t i = 0; i + 1 < N; ++i) {
+            const uint256& candidate = headers[i + 1].hashPrevBlock;
+            const CBlockIndex* pindex = LookupBlockIndex(candidate);
+            if (pindex && HeaderMatchesIndex(headers[i], *pindex)) {
+                hashes[i] = candidate;
+                known[i] = 1;
+            }
         }
     }
 
-    for (auto& t : threads) t.join();
+    ParallelFor(N, /*max_threads=*/16, /*min_per_thread=*/4, [&](size_t i) {
+        if (!known[i]) hashes[i] = headers[i].GetHash();
+        powHashes[i] = hashes[i]; // GetPoWHash() == GetHash() for Rincoin
+    });
 }
 
 // Original signature — pre-computes hashes then forwards to the overload
@@ -4318,31 +4342,12 @@ bool ChainstateManager::ProcessNewBlockHeaders(const std::vector<CBlockHeader>& 
             std::vector<uint8_t> dgw_ok(N, 0);
             auto t_dgw = std::chrono::steady_clock::now();
 
-            unsigned int nThreads = std::max(1u, (unsigned int)std::thread::hardware_concurrency());
-            if (nThreads > N) nThreads = (unsigned int)N;
-
-            auto dgw_worker = [&](size_t start, size_t end) {
-                const Consensus::Params& cparams = chainparams.GetConsensus();
-                for (size_t j = start; j < end; j++) {
-                    const size_t hi = new_hdrs[j].idx;
-                    dgw_ok[j] = (headers[hi].nBits ==
-                                 GetNextWorkRequired(new_hdrs[j].pindexPrev, &headers[hi], cparams));
-                }
-            };
-
-            if (nThreads <= 1) {
-                dgw_worker(0, N);
-            } else {
-                std::vector<std::thread> threads;
-                threads.reserve(nThreads);
-                size_t chunk = (N + nThreads - 1) / nThreads;
-                for (unsigned int t = 0; t < nThreads; t++) {
-                    size_t s = t * chunk;
-                    size_t e = std::min(s + chunk, N);
-                    if (s < e) threads.emplace_back(dgw_worker, s, e);
-                }
-                for (auto& th : threads) th.join();
-            }
+            const Consensus::Params& cparams = chainparams.GetConsensus();
+            ParallelFor(N, /*max_threads=*/16, /*min_per_thread=*/32, [&](size_t j) {
+                const size_t hi = new_hdrs[j].idx;
+                dgw_ok[j] = (headers[hi].nBits ==
+                             GetNextWorkRequired(new_hdrs[j].pindexPrev, &headers[hi], cparams));
+            });
 
             auto t_dgw_end = std::chrono::steady_clock::now();
             dgw_us = std::chrono::duration_cast<std::chrono::microseconds>(t_dgw_end - t_dgw).count();
