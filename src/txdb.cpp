@@ -5,6 +5,8 @@
 
 #include <txdb.h>
 
+#include <crypto/rinhash.h>
+
 #include <node/ui_interface.h>
 #include <pow.h>
 #include <mweb/mweb_db.h>
@@ -15,6 +17,7 @@
 #include <util/system.h>
 #include <util/translation.h>
 #include <util/vector.h>
+#include <util/parallel_for.h>
 
 #include <stdint.h>
 
@@ -288,50 +291,74 @@ bool CBlockTreeDB::LoadBlockIndexGuts(const Consensus::Params& consensusParams, 
 
     pcursor->Seek(std::make_pair(DB_BLOCK_INDEX, uint256()));
 
-    // Load m_block_index
-    while (pcursor->Valid()) {
-        if (ShutdownRequested()) return false;
-        std::pair<char, uint256> key;
-        if (pcursor->GetKey(key) && key.first == DB_BLOCK_INDEX) {
+    // Rincoin: the block hash is RinHash (memory-hard, ~0.1-0.2 ms), so recomputing it
+    // for every entry one by one took minutes on every start. Entries are read in
+    // chunks and their hashes computed in parallel; the result is identical to the
+    // sequential computation (the block identity is still derived from the stored
+    // header fields, never taken from the database key). The proof of work of every
+    // entry is checked as well, which the inherited code had disabled.
+    constexpr size_t CHUNK = 16384;
+    std::vector<CDiskBlockIndex> chunk;
+    std::vector<uint256> hashes;
+    chunk.reserve(CHUNK);
+    bool done = false;
+    while (!done) {
+        chunk.clear();
+        while (chunk.size() < CHUNK) {
+            if (!pcursor->Valid()) { done = true; break; }
+            if (ShutdownRequested()) return false;
+            std::pair<char, uint256> key;
+            if (!(pcursor->GetKey(key) && key.first == DB_BLOCK_INDEX)) { done = true; break; }
             CDiskBlockIndex diskindex;
-            if (pcursor->GetValue(diskindex)) {
-                // Construct block index object
-                CBlockIndex* pindexNew = insertBlockIndex(diskindex.GetBlockHash());
-                pindexNew->pprev          = insertBlockIndex(diskindex.hashPrev);
-                pindexNew->nHeight        = diskindex.nHeight;
-                pindexNew->nFile          = diskindex.nFile;
-                pindexNew->nDataPos       = diskindex.nDataPos;
-                pindexNew->nUndoPos       = diskindex.nUndoPos;
-                pindexNew->nVersion       = diskindex.nVersion;
-                pindexNew->hashMerkleRoot = diskindex.hashMerkleRoot;
-                pindexNew->nTime          = diskindex.nTime;
-                pindexNew->nBits          = diskindex.nBits;
-                pindexNew->nNonce         = diskindex.nNonce;
-                pindexNew->nStatus        = diskindex.nStatus;
-                pindexNew->nTx            = diskindex.nTx;
-                pindexNew->mweb_header    = diskindex.mweb_header;
-                pindexNew->hogex_hash     = diskindex.hogex_hash;
-                pindexNew->mweb_amount    = diskindex.mweb_amount;
-
-                if (diskindex.nHeight >= consensusParams.nS6bHeight && diskindex.nClientVersion < S6B_RULES_CLIENT_VERSION) {
-                    entries_before_s6b_rules.push_back(pindexNew);
-                }
-
-                // Litecoin: Disable PoW Sanity check while loading block index from disk.
-                // We use the sha256 hash for the block index for performance reasons, which is recorded for later use.
-                // CheckProofOfWork() uses the scrypt hash which is discarded after a block is accepted.
-                // While it is technically feasible to verify the PoW, doing so takes several minutes as it
-                // requires recomputing every PoW hash during every Litecoin startup.
-                // We opt instead to simply trust the data that is on your local disk.
-                //if (!CheckProofOfWork(pindexNew->GetBlockHash(), pindexNew->nBits, consensusParams))
-                //    return error("%s: CheckProofOfWork failed: %s", __func__, pindexNew->ToString());
-
-                pcursor->Next();
-            } else {
+            if (!pcursor->GetValue(diskindex)) {
                 return error("%s: failed to read value", __func__);
             }
-        } else {
-            break;
+            chunk.push_back(std::move(diskindex));
+            pcursor->Next();
+        }
+
+        hashes.assign(chunk.size(), uint256());
+        std::vector<uint8_t> pow_ok(chunk.size(), 0); // not vector<bool>: written concurrently
+        ParallelFor(chunk.size(), 32, 64, [&](size_t i) {
+            // RinHash directly: these headers are hashed once, so the memoization in
+            // CBlockHeader::GetHash() would only add locking and evict useful entries.
+            CBlockHeader header;
+            header.nVersion = chunk[i].nVersion;
+            header.hashPrevBlock = chunk[i].hashPrev;
+            header.hashMerkleRoot = chunk[i].hashMerkleRoot;
+            header.nTime = chunk[i].nTime;
+            header.nBits = chunk[i].nBits;
+            header.nNonce = chunk[i].nNonce;
+            hashes[i] = RinHash(header);
+            pow_ok[i] = CheckProofOfWork(hashes[i], chunk[i].nBits, consensusParams) ? 1 : 0;
+        });
+
+        for (size_t i = 0; i < chunk.size(); ++i) {
+            const CDiskBlockIndex& diskindex = chunk[i];
+            if (!pow_ok[i]) {
+                return error("%s: CheckProofOfWork failed: %s height=%d", __func__, hashes[i].ToString(), diskindex.nHeight);
+            }
+            // Construct block index object
+            CBlockIndex* pindexNew = insertBlockIndex(hashes[i]);
+            pindexNew->pprev          = insertBlockIndex(diskindex.hashPrev);
+            pindexNew->nHeight        = diskindex.nHeight;
+            pindexNew->nFile          = diskindex.nFile;
+            pindexNew->nDataPos       = diskindex.nDataPos;
+            pindexNew->nUndoPos       = diskindex.nUndoPos;
+            pindexNew->nVersion       = diskindex.nVersion;
+            pindexNew->hashMerkleRoot = diskindex.hashMerkleRoot;
+            pindexNew->nTime          = diskindex.nTime;
+            pindexNew->nBits          = diskindex.nBits;
+            pindexNew->nNonce         = diskindex.nNonce;
+            pindexNew->nStatus        = diskindex.nStatus;
+            pindexNew->nTx            = diskindex.nTx;
+            pindexNew->mweb_header    = diskindex.mweb_header;
+            pindexNew->hogex_hash     = diskindex.hogex_hash;
+            pindexNew->mweb_amount    = diskindex.mweb_amount;
+
+            if (diskindex.nHeight >= consensusParams.nS6bHeight && diskindex.nClientVersion < S6B_RULES_CLIENT_VERSION) {
+                entries_before_s6b_rules.push_back(pindexNew);
+            }
         }
     }
 

@@ -7,8 +7,10 @@
 // transition height onward that software without the transition rules wrote
 // (CChainState::RevalidateS6bBlocks() judges those blocks again).
 
+#include <arith_uint256.h>
 #include <chain.h>
 #include <chainparams.h>
+#include <pow.h>
 #include <clientversion.h>
 #include <streams.h>
 #include <test/util/setup_common.h>
@@ -45,7 +47,10 @@ BOOST_AUTO_TEST_CASE(entry_records_client_version_of_writer)
 
 BOOST_AUTO_TEST_CASE(load_reports_entries_written_without_s6b_rules)
 {
-    const Consensus::Params& consensus = Params().GetConsensus();
+    // Loading checks the proof of work of every entry, so the entries carry a real one;
+    // regtest's minimum difficulty keeps that cheap.
+    const auto regtest = CreateChainParams(*m_node.args, CBaseChainParams::REGTEST);
+    const Consensus::Params& consensus = regtest->GetConsensus();
     const int h = consensus.nS6bHeight;
     CBlockTreeDB db(1 << 20, /* fMemory */ true, /* fWipe */ true);
 
@@ -58,9 +63,11 @@ BOOST_AUTO_TEST_CASE(load_reports_entries_written_without_s6b_rules)
         auto entry = std::make_unique<CBlockIndex>();
         entry->phashBlock = &hashes.back();
         entry->nHeight = h - 1 + i;
-        entry->nNonce = i;
+        entry->nBits = UintToArith256(consensus.powLimit).GetCompact();
+        entry->nNonce = i * 1000000;
         entry->nStatus = BLOCK_VALID_TREE;
         entry->pprev = entries.empty() ? nullptr : entries.back().get();
+        while (!CheckProofOfWork(entry->GetBlockHeader().GetPoWHash(), entry->nBits, consensus)) ++entry->nNonce;
         entries.push_back(std::move(entry));
     }
     const auto write = [&](int client_version, std::vector<const CBlockIndex*> blocks) {

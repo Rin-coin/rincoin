@@ -286,6 +286,7 @@ BITCOIN_CORE_H = \
   util/memory.h \
   util/message.h \
   util/moneystr.h \
+  util/parallel_for.h \
   util/rbf.h \
   util/ref.h \
   util/settings.h \
