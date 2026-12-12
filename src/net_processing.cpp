@@ -856,6 +856,7 @@ void PeerManager::AddTxAnnouncement(const CNode& node, const GenTxid& gtxid, std
     const bool overloaded = !node.HasPermission(PF_RELAY) &&
         m_txrequest.CountInFlight(nodeid) >= MAX_PEER_TX_REQUEST_IN_FLIGHT;
     if (overloaded) delay += OVERLOADED_PEER_TX_DELAY;
+    m_txrequest_maybe_nonempty.store(true, std::memory_order_release);
     m_txrequest.ReceivedInv(nodeid, gtxid, preferred, current_time + delay);
 }
 
@@ -1326,12 +1327,18 @@ void PeerManager::BlockConnected(const std::shared_ptr<const CBlock>& pblock, co
             }
         }
     }
-    {
+    // Taking cs_main here made the scheduler thread wait for every ActivateBestChain step
+    // during initial sync and reindex, and ActivateBestChain then waited for the queue to
+    // drain (LimitValidationInterfaceQueue). The flag is set and cleared only under cs_main,
+    // so when it reads false the tracker held no announcement at the last cs_main section
+    // and there is nothing to forget.
+    if (m_txrequest_maybe_nonempty.load(std::memory_order_acquire)) {
         LOCK(cs_main);
         for (const auto& ptx : pblock->vtx) {
             m_txrequest.ForgetTxHash(ptx->GetHash());
             m_txrequest.ForgetTxHash(ptx->GetWitnessHash());
         }
+        if (m_txrequest.Size() == 0) m_txrequest_maybe_nonempty.store(false, std::memory_order_release);
     }
 }
 
