@@ -110,7 +110,6 @@ protected:
      * - REORG (removed during a reorg)
      * - CONFLICT (removed because it conflicts with in-block transaction)
      * - REPLACED (removed due to RBF replacement)
-     * - RIN3_FORK (removed when the block before the RIN3 fork height is connected, for lacking the nVersion marker; RIP-0009)
      *
      * This does not fire for transactions that are removed from the mempool
      * because they have been included in a block. Any client that is interested
@@ -172,7 +171,9 @@ protected:
     virtual void BlockChecked(const CBlock&, const BlockValidationState&) {}
     /**
      * Notifies listeners that a block which builds directly on our current tip
-     * has been received and connected to the headers tree, though not validated yet */
+     * has been received and is ready for fast relay. Most blocks are connected
+     * only to the headers tree; blocks with uncommitted extension data may be
+     * fully validated and connected first. */
     virtual void NewPoWValidBlock(const CBlockIndex *pindex, const std::shared_ptr<const CBlock>& block) {};
     friend class CMainSignals;
 };

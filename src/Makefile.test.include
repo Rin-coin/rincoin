@@ -84,7 +84,7 @@ FUZZ_TARGETS = \
   test/fuzz/parse_script \
   test/fuzz/parse_univalue \
   test/fuzz/partial_merkle_tree_deserialize \
-  test/fuzz/partially_downloaded_block.cpp \
+  test/fuzz/partially_downloaded_block \
   test/fuzz/partially_signed_transaction_deserialize \
   test/fuzz/policy_estimator \
   test/fuzz/policy_estimator_io \
@@ -173,10 +173,10 @@ TEST_BINARY=test/test_rincoin$(EXEEXT)
 JSON_TEST_FILES = \
   test/data/script_tests.json \
   test/data/base58_encode_decode.json \
-  test/data/blockfilters.json \
   test/data/key_io_valid.json \
   test/data/key_io_invalid.json \
   test/data/script_tests.json \
+  test/data/s6b_sighash.json \
   test/data/sighash.json \
   test/data/tx_invalid.json \
   test/data/tx_valid.json
@@ -230,6 +230,7 @@ BITCOIN_TESTS =\
   test/checkqueue_tests.cpp \
   test/coins_tests.cpp \
   test/compilerbug_tests.cpp \
+  test/rinhash_tests.cpp \
   test/compress_tests.cpp \
   test/crypto_tests.cpp \
   test/cuckoocache_tests.cpp \
@@ -262,6 +263,11 @@ BITCOIN_TESTS =\
   test/ref_tests.cpp \
   test/reverselock_tests.cpp \
   test/rpc_tests.cpp \
+  test/s6b_sighash_tests.cpp \
+  test/s6b_sign_tests.cpp \
+  test/s6b_subsidy_tests.cpp \
+  test/s6b_miner_tests.cpp \
+  test/s6b_transition_block_tests.cpp \
   test/sanity_tests.cpp \
   test/scheduler_tests.cpp \
   test/script_p2sh_tests.cpp \
@@ -347,6 +353,7 @@ BITCOIN_TESTS += \
   libmw/test/tests/models/tx/Test_UTXO.cpp \
   libmw/test/tests/node/Test_BlockBuilder.cpp \
   libmw/test/tests/node/Test_BlockValidator.cpp \
+  libmw/test/tests/node/Test_CoinsView.cpp \
   libmw/test/tests/node/Test_MineChain.cpp \
   libmw/test/tests/node/Test_Reorg.cpp \
   libmw/test/tests/wallet/Test_Keychain.cpp
@@ -864,6 +871,12 @@ test_fuzz_partial_merkle_tree_deserialize_CXXFLAGS = $(AM_CXXFLAGS) $(PIE_FLAGS)
 test_fuzz_partial_merkle_tree_deserialize_LDADD = $(FUZZ_SUITE_LD_COMMON)
 test_fuzz_partial_merkle_tree_deserialize_LDFLAGS = $(FUZZ_SUITE_LDFLAGS_COMMON)
 test_fuzz_partial_merkle_tree_deserialize_SOURCES = test/fuzz/deserialize.cpp
+
+test_fuzz_partially_downloaded_block_CPPFLAGS = $(AM_CPPFLAGS) $(BITCOIN_INCLUDES)
+test_fuzz_partially_downloaded_block_CXXFLAGS = $(AM_CXXFLAGS) $(PIE_FLAGS)
+test_fuzz_partially_downloaded_block_LDADD = $(FUZZ_SUITE_LD_COMMON)
+test_fuzz_partially_downloaded_block_LDFLAGS = $(FUZZ_SUITE_LDFLAGS_COMMON)
+test_fuzz_partially_downloaded_block_SOURCES = test/fuzz/partially_downloaded_block.cpp
 
 test_fuzz_partially_signed_transaction_deserialize_CPPFLAGS = $(AM_CPPFLAGS) $(BITCOIN_INCLUDES) -DPARTIALLY_SIGNED_TRANSACTION_DESERIALIZE=1
 test_fuzz_partially_signed_transaction_deserialize_CXXFLAGS = $(AM_CXXFLAGS) $(PIE_FLAGS)

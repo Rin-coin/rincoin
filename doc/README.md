@@ -1,105 +1,107 @@
-Rincoin Core
-=============
+# Rincoin Core Documentation
 
-> [!IMPORTANT]
-> This document describes **Rincoin Core 1.1.0**, the source currently in this repository. Since block 840,010 it follows a different chain from Rincoin Community Core 1.2.0, the software this repository is moving to, and the details below may not apply to Community Core. See the [README](../README.md#the-two-implementations) for both implementations.
+This directory contains Rincoin-specific documentation together with technical documentation inherited from Bitcoin Core and Litecoin Core.
 
-Setup
----------------------
-Rincoin Core is the reference Rincoin client and forms the backbone of the network. It downloads and, by default, stores the entire history of Rincoin transactions.
+For Rincoin consensus and network behaviour, the **source code is authoritative**. Rincoin-specific documentation should be preferred over inherited upstream documentation where the two differ.
 
-Rincoin is derived from Bitcoin via Litecoin, with the following key differences:
+## Quickstart Guide
 
-- **Proof-of-Work**: RinHash (BLAKE3 → Argon2d → SHA3-256) — CPU-friendly
-- **Block time**: 60 seconds
-- **Hard cap**: 168,000,000 RIN
-- **Customized Halving (CH)**: Block 840,000 dilation (6.25 → 4.00 RIN)
-- **MWEB**: Mainnet `NEVER_ACTIVE` (sealed until preconditions are met)
+### Setup 
 
-Running
----------------------
-The following are notes on how to run Rincoin Core on your native platform.
+Rincoin Core is the Rincoin client and it builds the backbone of the network. It downloads and, by default, stores the entire history of Rincoin transactions, which requires approximately 1 gigabyte of disk space (August 2026). Depending on the speed of your computer and network connection, the synchronization process can take anywhere from a few hours to a day or more - the whole blockchain must be downloaded and hashes of all blocks checked first.
 
-### Unix
+To download Rincoin Core, visit [releases](https://github.com/rincoin-community/rincoin-core/releases).
+
+### Running
+
+The following are some helpful notes on how to run Rincoin Core on your native platform.
+
+#### Unix
 
 Unpack the files into a directory and run:
 
 - `bin/rincoin-qt` (GUI) or
 - `bin/rincoind` (headless)
 
-### Windows
+#### Windows
 
 Unpack the files into a directory, and then run `rincoin-qt.exe`.
 
-### macOS
+#### macOS
 
-Drag Rincoin Core to your Applications folder, and then run Rincoin Core.
+Drag Rincoin Core to your applications folder, and then run Rincoin Core.
 
-### Need Help?
 
-- See the [Rincoin Whitepaper](https://doi.org/10.5281/zenodo.17141922)
-  for protocol specifications.
-- Open an issue on the [GitHub repository](https://github.com/Rin-coin/rincoin/issues).
-- Join the discussion on the [Rincoin Discord](https://discord.gg/H4Du5YuqFa)
-  (community-operated).
+## Rincoin-specific documentation
 
-Building
----------------------
-The following are developer notes on how to build Rincoin Core on your native platform. They are not complete guides, but include notes on necessary libraries, compile flags, etc.
+- [`rincoin-parameters.md`](rincoin-parameters.md) — network and consensus parameters, with references to their implementation.
+- [`release-notes-rincoin.md`](release-notes-rincoin.md) — consolidated Rincoin release history.
+- [`build-rincoin-release.md`](build-rincoin-release.md) — Rincoin release build instructions.
+- [`dns-seed-tester.md`](dns-seed-tester.md) — the DNS-seed testing utility.
 
-- [Dependencies](dependencies.md)
-- [macOS Build Notes](build-osx.md)
-- [Unix Build Notes](build-unix.md)
-- [Windows Build Notes](build-windows.md)
-- [FreeBSD Build Notes](build-freebsd.md)
-- [OpenBSD Build Notes](build-openbsd.md)
-- [NetBSD Build Notes](build-netbsd.md)
+Project-wide development documents are in the repository root:
 
-Development
----------------------
-The Rincoin repo's [root README](/README.md) contains relevant
-information on the development process and automated testing.
+- [`../CONTRIBUTING.md`](../CONTRIBUTING.md) — how to contribute.
+- [`../GOVERNANCE.md`](../GOVERNANCE.md) — development roles and decision-making.
+- [`../SECURITY.md`](../SECURITY.md) — reporting security vulnerabilities.
+- [`../BRANCHES.md`](../BRANCHES.md) — purpose and status of the main repository branches.
 
-- [Developer Notes](developer-notes.md)
-- [Productivity Notes](productivity.md)
-- [Release Notes](release-notes/README.md)
-- [Release Process](release-process.md)
-- [Source Code Documentation (External)](https://doxygen.bitcoincore.org/)
-- [Translation Process](translation_process.md)
-- [Translation Strings Policy](translation_strings_policy.md)
-- [JSON-RPC Interface](JSON-RPC-interface.md)
-- [Unauthenticated REST Interface](REST-interface.md)
-- [Shared Libraries](shared-libraries.md)
-- [BIPs](bips.md)
-- [RIPs (Rincoin Improvement Proposals)](https://github.com/Rin-coin/rips)
-- [DNS Seed Policy](dnsseed-policy.md)
-- [Benchmarking](benchmarking.md)
+## Building
 
-### Rincoin-Sim (1/1000-scale test environment)
+- [`dependencies.md`](dependencies.md) — build dependencies.
+- [`build-unix.md`](build-unix.md) — Linux and other Unix-like systems.
+- [`build-windows.md`](build-windows.md) — Windows.
+- [`build-osx.md`](build-osx.md) — macOS.
+- [`build-freebsd.md`](build-freebsd.md) — FreeBSD.
+- [`build-openbsd.md`](build-openbsd.md) — OpenBSD.
+- [`build-netbsd.md`](build-netbsd.md) — NetBSD.
 
-- [Build & Test Guide (v1.0.7)](release-notes/rincoin-sim/v1.0.7-build-guide.md)
-- [Test Evidence Archive](release-notes/rincoin-sim/EVIDENCE.md)
+Some build documents originate upstream. Package names, paths, optional features, or release procedures may require Rincoin-specific adjustments.
 
-### Resources
+## Development and interfaces
 
-- [Rincoin Whitepaper](https://doi.org/10.5281/zenodo.17141922)
-- [RIPs Repository](https://github.com/Rin-coin/rips)
-- [GitHub Discussions](https://github.com/Rin-coin/rincoin/discussions)
+- [`developer-notes.md`](developer-notes.md) — developer notes and coding practices.
+- [`JSON-RPC-interface.md`](JSON-RPC-interface.md) — JSON-RPC interface.
+- [`REST-interface.md`](REST-interface.md) — REST interface.
+- [`shared-libraries.md`](shared-libraries.md) — shared libraries.
+- [`descriptors.md`](descriptors.md) — output descriptors.
+- [`psbt.md`](psbt.md) — PSBT support.
+- [`zmq.md`](zmq.md) — ZeroMQ notifications.
+- [`fuzzing.md`](fuzzing.md) — fuzz testing.
+- [`benchmarking.md`](benchmarking.md) — benchmarking.
+- [`files.md`](files.md) — data files and directories.
+- [`tor.md`](tor.md) — Tor support.
+- [`reduce-memory.md`](reduce-memory.md) — reducing memory usage.
+- [`reduce-traffic.md`](reduce-traffic.md) — reducing network traffic.
 
-Miscellaneous
----------------------
-- [Assets Attribution](assets-attribution.md)
-- [rincoin.conf Configuration File](rincoin-conf.md)
-- [Files](files.md)
-- [Fuzz-testing](fuzzing.md)
-- [Reduce Memory](reduce-memory.md)
-- [Reduce Traffic](reduce-traffic.md)
-- [Tor Support](tor.md)
-- [Init Scripts (systemd/upstart/openrc)](init.md)
-- [ZMQ](zmq.md)
-- [PSBT support](psbt.md)
-- [MWEB (Privacy Layer, currently sealed)](mweb.md)
+## Mining and network infrastructure
 
-License
----------------------
-Distributed under the [MIT software license](/COPYING).
+Rincoin-specific network and Proof-of-Work parameters are documented in [`rincoin-parameters.md`](rincoin-parameters.md).
+
+The implementation itself remains the source of truth, in particular:
+
+- `src/chainparams.cpp` — network parameters and activation heights;
+- `src/consensus/` — consensus definitions;
+- `src/pow.cpp` — difficulty adjustment and Proof-of-Work checks;
+- `src/crypto/rinhash.cpp` — RinHash implementation.
+
+Infrastructure operators should also review repository documentation and release notes for changes affecting peer compatibility, DNS seeds, protocol versions, or deployment.
+
+## Release history and upstream documentation
+
+[`release-notes-rincoin.md`](release-notes-rincoin.md) is the Rincoin release history.
+
+The directories below are retained as upstream reference material:
+
+- [`bitcoin-release-notes/`](bitcoin-release-notes/)
+- [`litecoin-release-notes/`](litecoin-release-notes/)
+
+They document the projects from which Rincoin Core descends and are useful when tracing inherited code or evaluating upstream fixes. They are **not Rincoin release notes**.
+
+Several other documents in this directory also originate from Bitcoin Core or Litecoin Core. Upstream terminology or defaults appearing in those documents should not be assumed to describe the Rincoin network. When in doubt, verify against the Rincoin source code and [`rincoin-parameters.md`](rincoin-parameters.md).
+
+## Community and support
+
+- Website: https://www.rincoin.tech
+- Development: https://github.com/rincoin-community
+- Discord: https://discord.gg/XFDkSqeUPQ

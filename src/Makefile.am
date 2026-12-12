@@ -91,6 +91,9 @@ if BUILD_BITCOIND
   bin_PROGRAMS += rincoind
 endif
 
+# Add test-dns-seeds as a non-installed program
+noinst_PROGRAMS += test-dns-seeds
+
 if BUILD_BITCOIN_NODE
   bin_PROGRAMS += rincoin-node
 endif
@@ -535,6 +538,7 @@ libbitcoin_consensus_a_SOURCES = \
   consensus/merkle.cpp \
   consensus/merkle.h \
   consensus/params.h \
+  consensus/sigforkid.h \
   consensus/tx_check.cpp \
   consensus/validation.h \
   hash.cpp \
@@ -718,6 +722,30 @@ rincoin_cli_LDADD = \
 rincoin_cli_LDADD += $(BOOST_LIBS) $(CRYPTO_LIBS) $(EVENT_LIBS) $(MWEB_LIBS)
 #
 
+# test-dns-seeds utility #
+test_dns_seeds_SOURCES = test-dns-seeds.cpp
+test_dns_seeds_CPPFLAGS = $(AM_CPPFLAGS) $(BITCOIN_INCLUDES)
+test_dns_seeds_CXXFLAGS = $(AM_CXXFLAGS) $(PIE_FLAGS)
+test_dns_seeds_LDFLAGS = $(RELDFLAGS) $(AM_LDFLAGS) $(LIBTOOL_APP_LDFLAGS) $(PTHREAD_FLAGS)
+
+test_dns_seeds_LDADD = \
+  $(LIBBITCOIN_SERVER) \
+  $(LIBBITCOIN_COMMON) \
+  $(LIBBITCOIN_CONSENSUS) \
+  $(LIBBITCOIN_UTIL) \
+  $(LIBUNIVALUE) \
+  $(LIBBITCOIN_CRYPTO) \
+  $(LIBSECP256K1) \
+  $(LIBMW) \
+  $(LIBBITCOIN_UTIL) \
+  $(BOOST_LIBS) \
+  $(CRYPTO_LIBS) \
+  $(MWEB_LIBS) \
+  $(LIBLEVELDB) \
+  $(LIBLEVELDB_SSE42) \
+  $(LIBMEMENV)
+#
+
 # bitcoin-tx binary #
 rincoin_tx_SOURCES = bitcoin-tx.cpp
 rincoin_tx_CPPFLAGS = $(AM_CPPFLAGS) $(BITCOIN_INCLUDES)
@@ -797,6 +825,7 @@ CLEANFILES += zmq/*.gcda zmq/*.gcno
 CLEANFILES += obj/build.h
 
 EXTRA_DIST = $(CTAES_DIST)
+
 
 
 config/bitcoin-config.h: config/stamp-h1

@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
-# Copyright (c) 2021 The Rincoin Core developers
+# Copyright (c) 2021 The Litecoin Core developers
 # Distributed under the MIT software license, see the accompanying
 # file COPYING or http://www.opensource.org/licenses/mit-license.php.
 """Basic MWEB test"""
 
 from test_framework.test_framework import BitcoinTestFramework
+from test_framework.rin_util import FIRST_MWEB_HEIGHT, generate_premweb_blocks
 from test_framework.util import assert_equal
 
 class MWEBBasicTest(BitcoinTestFramework):
@@ -18,7 +19,7 @@ class MWEBBasicTest(BitcoinTestFramework):
 
     def run_test(self):
         self.log.info("Create all but one pre-MWEB blocks")
-        self.nodes[0].generate(430)
+        generate_premweb_blocks(self.nodes[0], FIRST_MWEB_HEIGHT - 2)
 
         self.log.info("Pegin some coins")
         addr0 = self.nodes[0].getnewaddress(address_type='mweb')
@@ -30,6 +31,9 @@ class MWEBBasicTest(BitcoinTestFramework):
 
         self.log.info("Generate final pre-MWEB block and pegin, ensuring tx is accepted to mempool")
         self.nodes[0].generate(1)
+        # Let the other nodes catch up first: a node that is still below the MWEB activation height rejects
+        # the peg-in (mweb-before-activation) and does not ask for it again.
+        self.sync_blocks()
         pegin2_txid = self.nodes[0].sendtoaddress(addr0, 10)
         self.sync_all();
         assert_equal(set(self.nodes[0].getrawmempool()), {pegin2_txid})
@@ -40,7 +44,7 @@ class MWEBBasicTest(BitcoinTestFramework):
         self.sync_all()
 
         self.log.info("Check for MWEB UTXOs")
-        utxos = [x for x in self.nodes[0].listunspent() if x['address'].startswith('tmweb')]
+        utxos = [x for x in self.nodes[0].listunspent() if x['address'].startswith('rrmweb')]
         assert_equal(len(utxos), 2)
         utxos.sort(key=lambda x: x['amount'])
 
@@ -60,12 +64,12 @@ class MWEBBasicTest(BitcoinTestFramework):
         self.sync_all()
 
         self.log.info("Check MWEB coins are spent on node 0")
-        utxos = [x for x in self.nodes[0].listunspent() if x['address'].startswith('tmweb')]
+        utxos = [x for x in self.nodes[0].listunspent() if x['address'].startswith('rrmweb')]
         assert_equal(len(utxos), 2)
         assert sum(x['amount'] for x in utxos) < 45
 
         self.log.info("Check for MWEB UTXO on node 1")
-        utxos = [x for x in self.nodes[1].listunspent() if x['address'].startswith('tmweb')]
+        utxos = [x for x in self.nodes[1].listunspent() if x['address'].startswith('rrmweb')]
         assert_equal(len(utxos), 1)
         assert utxos[0]['amount'] == 5 and utxos[0]['address'] == addr1
 
@@ -76,7 +80,7 @@ class MWEBBasicTest(BitcoinTestFramework):
         self.sync_all()
 
         self.log.info("Check MWEB coins are spent on node 1")
-        utxos = [x for x in self.nodes[1].listunspent() if x['address'].startswith('tmweb')]
+        utxos = [x for x in self.nodes[1].listunspent() if x['address'].startswith('rrmweb')]
         assert_equal(len(utxos), 1)
         assert sum(x['amount'] for x in utxos) < 3
         self.log.info("UTXO amount: {}".format(utxos[0]['amount']))
@@ -94,7 +98,7 @@ class MWEBBasicTest(BitcoinTestFramework):
         self.sync_all()
 
         self.log.info("Check MWEB coins are spent on node 1")
-        utxos = [x for x in self.nodes[1].listunspent() if x['address'].startswith('tmweb')]
+        utxos = [x for x in self.nodes[1].listunspent() if x['address'].startswith('rrmweb')]
         assert_equal(len(utxos), 1)
         assert sum(x['amount'] for x in utxos) < 1
 

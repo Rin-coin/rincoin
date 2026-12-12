@@ -259,7 +259,7 @@
 #define PACKAGE_TARNAME "rincoin"
 
 /* Define to the home page for this package. */
-#define PACKAGE_URL "https://www.rincoin.org/"
+#define PACKAGE_URL "https://coin.rin.so/"
 
 /* Define to the version of this package. */
 #define PACKAGE_VERSION "0.21.3"

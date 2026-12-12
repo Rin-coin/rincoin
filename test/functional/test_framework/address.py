@@ -14,8 +14,9 @@ from .script import hash256, hash160, sha256, CScript, OP_0
 from .segwit_addr import encode_segwit_address
 from .util import assert_equal, hex_str_to_bytes
 
-ADDRESS_BCRT1_UNSPENDABLE = 'rrin1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqcmsp7y'
-ADDRESS_BCRT1_UNSPENDABLE_DESCRIPTOR = 'addr(rrin1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqcmsp7y)#sylxyzr5'
+ADDRESS_BCRT1_UNSPENDABLE = 'rrin1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqfx5pkl'
+ADDRESS_BCRT1_UNSPENDABLE_DESCRIPTOR = 'addr(rrin1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqfx5pkl)#xv0z884r'
+# Coins sent to this address can be spent with a witness stack of just OP_TRUE
 ADDRESS_BCRT1_P2WSH_OP_TRUE = 'rrin1qft5p2uhsdcdc3l2ua4ap5qqfg4pjaqlp250x7us7a8qqhrxrxfsqey3qaz'
 
 
@@ -76,12 +77,12 @@ def base58_to_byte(s):
 
 def keyhash_to_p2pkh(hash, main=False):
     assert len(hash) == 20
-    version = 60 if main else 111
+    version = 0 if main else 111
     return byte_to_base58(hash, version)
 
 def scripthash_to_p2sh(hash, main=False):
     assert len(hash) == 20
-    version = 122 if main else 196
+    version = 5 if main else 58
     return byte_to_base58(hash, version)
 
 def key_to_p2pkh(key, main=False):
