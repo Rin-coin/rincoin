@@ -4543,6 +4543,16 @@ bool CChainState::AcceptBlock(const std::shared_ptr<const CBlock>& pblock, Block
         if (pindex->nChainWork < nMinimumChainWork) return true;
     }
 
+    // Check the required difficulty again before the block is stored, instead of relying
+    // on the block index alone: one check costs far less than the block itself.
+    if (pindex->pprev && block.nBits != GetNextWorkRequired(pindex->pprev, &block, chainparams.GetConsensus())) {
+        pindex->nStatus |= BLOCK_FAILED_VALID;
+        setDirtyBlockIndex.insert(pindex);
+        m_blockman.m_failed_blocks.insert(pindex);
+        state.Invalid(BlockValidationResult::BLOCK_INVALID_HEADER, "bad-diffbits", "incorrect proof of work");
+        return error("%s: %s", __func__, state.ToString());
+    }
+
     if (!CheckBlock(block, state, chainparams.GetConsensus()) ||
         !ContextualCheckBlock(block, state, chainparams.GetConsensus(), pindex->pprev)) {
         if (state.IsInvalid() && state.GetResult() != BlockValidationResult::BLOCK_MUTATED) {
