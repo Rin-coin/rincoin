@@ -5553,118 +5553,158 @@ void LoadExternalBlockFile(const CChainParams& chainparams, FILE* fileIn, FlatFi
         // This takes over fileIn and calls fclose() on it in the CBufferedFile destructor
         CBufferedFile blkdat(fileIn, 2 * MAX_BLOCK_SERIALIZED_SIZE_WITH_MWEB, MAX_BLOCK_SERIALIZED_SIZE_WITH_MWEB + 8, SER_DISK, CLIENT_VERSION);
         uint64_t nRewind = blkdat.GetPos();
-        while (!blkdat.eof()) {
-            if (ShutdownRequested()) return;
+        // Blocks are read in batches. The RinHash of every header in a batch is
+        // computed in parallel first, which fills the header hash cache (see
+        // CBlockHeader::GetHash). The blocks are then processed one by one in
+        // file order as before, and their hash lookups find it in the cache.
+        struct ReadBlock {
+            std::shared_ptr<CBlock> block;
+            FlatFilePos pos;
+        };
+        static constexpr size_t IMPORT_BATCH_BLOCKS = 1024;
+        static constexpr size_t IMPORT_BATCH_BYTES = 32 << 20;
+        std::vector<ReadBlock> batch;
+        bool end_of_data = false;
+        bool stop_import = false;
+        while (!end_of_data && !stop_import && !blkdat.eof()) {
+            batch.clear();
+            size_t batch_bytes = 0;
+            while (batch.size() < IMPORT_BATCH_BLOCKS && batch_bytes < IMPORT_BATCH_BYTES && !blkdat.eof()) {
+                if (ShutdownRequested()) return;
 
-            blkdat.SetPos(nRewind);
-            nRewind++; // start one byte further next time, in case of failure
-            blkdat.SetLimit(); // remove former limit
-            unsigned int nSize = 0;
-            try {
-                // locate a header
-                unsigned char buf[CMessageHeader::MESSAGE_START_SIZE];
-                blkdat.FindByte(chainparams.MessageStart()[0]);
-                nRewind = blkdat.GetPos()+1;
-                blkdat >> buf;
-                if (memcmp(buf, chainparams.MessageStart(), CMessageHeader::MESSAGE_START_SIZE))
-                    continue;
-                // read size
-                blkdat >> nSize;
-                if (nSize < 80 || nSize > MAX_BLOCK_SERIALIZED_SIZE_WITH_MWEB)
-                    continue;
-            } catch (const std::exception&) {
-                // no valid block header found; don't complain
-                break;
-            }
-            try {
-                // read block
-                uint64_t nBlockPos = blkdat.GetPos();
-                if (dbp)
-                    dbp->nPos = nBlockPos;
-                blkdat.SetLimit(nBlockPos + nSize);
-                SYNC_PERF(const int64_t le_t0 = GetTimeMicros();)
-                std::shared_ptr<CBlock> pblock = std::make_shared<CBlock>();
-                CBlock& block = *pblock;
-                blkdat >> block;
-                nRewind = blkdat.GetPos();
-                SYNC_PERF(const int64_t le_t1 = GetTimeMicros(); t_deser += le_t1 - le_t0;)
-
-                uint256 hash = block.GetHash();
-                SYNC_PERF(const int64_t le_t2 = GetTimeMicros(); t_hash += le_t2 - le_t1;)
-                {
-                    LOCK(cs_main);
-                    SYNC_PERF(t_lock += GetTimeMicros() - le_t2;)
-                    // detect out of order blocks, and store them for later
-                    if (hash != chainparams.GetConsensus().hashGenesisBlock && !LookupBlockIndex(block.hashPrevBlock)) {
-                        LogPrint(BCLog::REINDEX, "%s: Out of order block %s, parent %s not known\n", __func__, hash.ToString(),
-                                block.hashPrevBlock.ToString());
-                        if (dbp)
-                            mapBlocksUnknownParent.insert(std::make_pair(block.hashPrevBlock, *dbp));
-                        SYNC_PERF(n_ooo_deferred++;)
+                blkdat.SetPos(nRewind);
+                nRewind++; // start one byte further next time, in case of failure
+                blkdat.SetLimit(); // remove former limit
+                unsigned int nSize = 0;
+                try {
+                    // locate a header
+                    unsigned char buf[CMessageHeader::MESSAGE_START_SIZE];
+                    blkdat.FindByte(chainparams.MessageStart()[0]);
+                    nRewind = blkdat.GetPos()+1;
+                    blkdat >> buf;
+                    if (memcmp(buf, chainparams.MessageStart(), CMessageHeader::MESSAGE_START_SIZE))
                         continue;
-                    }
-
-                    // process in case the block isn't known yet
-                    CBlockIndex* pindex = LookupBlockIndex(hash);
-                    if (!pindex || (pindex->nStatus & BLOCK_HAVE_DATA) == 0) {
-                      BlockValidationState state;
-                      SYNC_PERF(const int64_t le_t3 = GetTimeMicros();)
-                      if (::ChainstateActive().AcceptBlock(pblock, state, chainparams, nullptr, true, dbp, nullptr)) {
-                          nLoaded++;
-                      }
-                      SYNC_PERF(t_accept += GetTimeMicros() - le_t3;)
-                      if (state.IsError()) {
-                          break;
-                      }
-                    } else if (hash != chainparams.GetConsensus().hashGenesisBlock && pindex->nHeight % 1000 == 0) {
-                      LogPrint(BCLog::REINDEX, "Block Import: already had block %s at height %d\n", hash.ToString(), pindex->nHeight);
-                    }
+                    // read size
+                    blkdat >> nSize;
+                    if (nSize < 80 || nSize > MAX_BLOCK_SERIALIZED_SIZE_WITH_MWEB)
+                        continue;
+                } catch (const std::exception&) {
+                    // no valid block header found; don't complain
+                    end_of_data = true;
+                    break;
                 }
-
-                // Activate the genesis block so normal node progress can continue
-                if (hash == chainparams.GetConsensus().hashGenesisBlock) {
-                    SYNC_PERF(const int64_t le_tg = GetTimeMicros();)
-                    BlockValidationState state;
-                    if (!ActivateBestChain(state, chainparams, nullptr)) {
-                        break;
+                try {
+                    // read block
+                    uint64_t nBlockPos = blkdat.GetPos();
+                    FlatFilePos block_pos;
+                    if (dbp) {
+                        dbp->nPos = nBlockPos;
+                        block_pos = *dbp;
                     }
-                    SYNC_PERF(t_genesis += GetTimeMicros() - le_tg;)
+                    blkdat.SetLimit(nBlockPos + nSize);
+                    SYNC_PERF(const int64_t le_t0 = GetTimeMicros();)
+                    std::shared_ptr<CBlock> pblock = std::make_shared<CBlock>();
+                    blkdat >> *pblock;
+                    nRewind = blkdat.GetPos();
+                    SYNC_PERF(t_deser += GetTimeMicros() - le_t0;)
+                    batch.push_back({std::move(pblock), block_pos});
+                    batch_bytes += nSize;
+                } catch (const std::exception& e) {
+                    LogPrintf("%s: Deserialize or I/O error - %s\n", __func__, e.what());
                 }
+            }
 
-                NotifyHeaderTip();
+            SYNC_PERF(const int64_t le_tp = GetTimeMicros();)
+            ParallelFor(batch.size(), /*max_threads=*/16, /*min_per_thread=*/8, [&](size_t i) { batch[i].block->GetHash(); });
+            SYNC_PERF(t_hash += GetTimeMicros() - le_tp;)
 
-                // Recursively process earlier encountered successors of this block
-                SYNC_PERF(const int64_t le_t4 = GetTimeMicros();)
-                std::deque<uint256> queue;
-                queue.push_back(hash);
-                while (!queue.empty()) {
-                    uint256 head = queue.front();
-                    queue.pop_front();
-                    std::pair<std::multimap<uint256, FlatFilePos>::iterator, std::multimap<uint256, FlatFilePos>::iterator> range = mapBlocksUnknownParent.equal_range(head);
-                    while (range.first != range.second) {
-                        std::multimap<uint256, FlatFilePos>::iterator it = range.first;
-                        std::shared_ptr<CBlock> pblockrecursive = std::make_shared<CBlock>();
-                        if (ReadBlockFromDisk(*pblockrecursive, it->second, chainparams.GetConsensus()))
-                        {
-                            LogPrint(BCLog::REINDEX, "%s: Processing out of order child %s of %s\n", __func__, pblockrecursive->GetHash().ToString(),
-                                    head.ToString());
-                            LOCK(cs_main);
-                            BlockValidationState dummy;
-                            if (::ChainstateActive().AcceptBlock(pblockrecursive, dummy, chainparams, nullptr, true, &it->second, nullptr))
-                            {
-                                nLoaded++;
-                                queue.push_back(pblockrecursive->GetHash());
-                            }
-                            SYNC_PERF(n_ooo_processed++;)
+            for (ReadBlock& read_block : batch) {
+                if (ShutdownRequested()) return;
+                try {
+                    std::shared_ptr<CBlock> pblock = read_block.block;
+                    CBlock& block = *pblock;
+                    FlatFilePos* const block_dbp = dbp ? &read_block.pos : nullptr;
+
+                    SYNC_PERF(const int64_t le_t1 = GetTimeMicros();)
+                    uint256 hash = block.GetHash();
+                    SYNC_PERF(const int64_t le_t2 = GetTimeMicros(); t_hash += le_t2 - le_t1;)
+                    {
+                        LOCK(cs_main);
+                        SYNC_PERF(t_lock += GetTimeMicros() - le_t2;)
+                        // detect out of order blocks, and store them for later
+                        if (hash != chainparams.GetConsensus().hashGenesisBlock && !LookupBlockIndex(block.hashPrevBlock)) {
+                            LogPrint(BCLog::REINDEX, "%s: Out of order block %s, parent %s not known\n", __func__, hash.ToString(),
+                                    block.hashPrevBlock.ToString());
+                            if (block_dbp)
+                                mapBlocksUnknownParent.insert(std::make_pair(block.hashPrevBlock, *block_dbp));
+                            SYNC_PERF(n_ooo_deferred++;)
+                            continue;
                         }
-                        range.first++;
-                        mapBlocksUnknownParent.erase(it);
-                        NotifyHeaderTip();
+
+                        // process in case the block isn't known yet
+                        CBlockIndex* pindex = LookupBlockIndex(hash);
+                        if (!pindex || (pindex->nStatus & BLOCK_HAVE_DATA) == 0) {
+                          BlockValidationState state;
+                          SYNC_PERF(const int64_t le_t3 = GetTimeMicros();)
+                          if (::ChainstateActive().AcceptBlock(pblock, state, chainparams, nullptr, true, block_dbp, nullptr)) {
+                              nLoaded++;
+                          }
+                          SYNC_PERF(t_accept += GetTimeMicros() - le_t3;)
+                          if (state.IsError()) {
+                              stop_import = true;
+                              break;
+                          }
+                        } else if (hash != chainparams.GetConsensus().hashGenesisBlock && pindex->nHeight % 1000 == 0) {
+                          LogPrint(BCLog::REINDEX, "Block Import: already had block %s at height %d\n", hash.ToString(), pindex->nHeight);
+                        }
                     }
+
+                    // Activate the genesis block so normal node progress can continue
+                    if (hash == chainparams.GetConsensus().hashGenesisBlock) {
+                        SYNC_PERF(const int64_t le_tg = GetTimeMicros();)
+                        BlockValidationState state;
+                        if (!ActivateBestChain(state, chainparams, nullptr)) {
+                            stop_import = true;
+                            break;
+                        }
+                        SYNC_PERF(t_genesis += GetTimeMicros() - le_tg;)
+                    }
+
+                    NotifyHeaderTip();
+
+                    // Recursively process earlier encountered successors of this block
+                    SYNC_PERF(const int64_t le_t4 = GetTimeMicros();)
+                    std::deque<uint256> queue;
+                    queue.push_back(hash);
+                    while (!queue.empty()) {
+                        uint256 head = queue.front();
+                        queue.pop_front();
+                        std::pair<std::multimap<uint256, FlatFilePos>::iterator, std::multimap<uint256, FlatFilePos>::iterator> range = mapBlocksUnknownParent.equal_range(head);
+                        while (range.first != range.second) {
+                            std::multimap<uint256, FlatFilePos>::iterator it = range.first;
+                            std::shared_ptr<CBlock> pblockrecursive = std::make_shared<CBlock>();
+                            if (ReadBlockFromDisk(*pblockrecursive, it->second, chainparams.GetConsensus()))
+                            {
+                                LogPrint(BCLog::REINDEX, "%s: Processing out of order child %s of %s\n", __func__, pblockrecursive->GetHash().ToString(),
+                                        head.ToString());
+                                LOCK(cs_main);
+                                BlockValidationState dummy;
+                                if (::ChainstateActive().AcceptBlock(pblockrecursive, dummy, chainparams, nullptr, true, &it->second, nullptr))
+                                {
+                                    nLoaded++;
+                                    queue.push_back(pblockrecursive->GetHash());
+                                }
+                                SYNC_PERF(n_ooo_processed++;)
+                            }
+                            range.first++;
+                            mapBlocksUnknownParent.erase(it);
+                            NotifyHeaderTip();
+                        }
+                    }
+                    SYNC_PERF(t_ooo += GetTimeMicros() - le_t4;)
+                } catch (const std::exception& e) {
+                    LogPrintf("%s: Deserialize or I/O error - %s\n", __func__, e.what());
                 }
-                SYNC_PERF(t_ooo += GetTimeMicros() - le_t4;)
-            } catch (const std::exception& e) {
-                LogPrintf("%s: Deserialize or I/O error - %s\n", __func__, e.what());
             }
         }
     } catch (const std::runtime_error& e) {
