@@ -344,7 +344,7 @@ bool CBlockTreeDB::LoadBlockIndexGuts(const Consensus::Params& consensusParams, 
         for (size_t i = 0; i < chunk.size(); ++i) {
             const CDiskBlockIndex& diskindex = chunk[i];
             if (!pow_ok[i]) {
-                return error("%s: CheckProofOfWork failed: %s height=%d", __func__, hashes[i].ToString(), diskindex.nHeight);
+                return error("%s: block index entry %s at height %d fails its proof-of-work check; the block index database is damaged or was written for other chain parameters. Restart with -reindex to rebuild it from the block files.", __func__, hashes[i].ToString(), diskindex.nHeight);
             }
             // Construct block index object
             CBlockIndex* pindexNew = insertBlockIndex(hashes[i]);

@@ -47,6 +47,12 @@ std::string RinHashImplementation()
     return name;
 }
 
+bool RinHashSelfTestFailed()
+{
+    EnsureArgon2Dispatch();
+    return argon2_dispatch_selftest_failed() != 0;
+}
+
 uint256 RinHash(const CBlockHeader& block)
 {
     EnsureArgon2Dispatch();

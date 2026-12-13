@@ -1330,8 +1330,11 @@ void PeerManager::BlockConnected(const std::shared_ptr<const CBlock>& pblock, co
     // Taking cs_main here made the scheduler thread wait for every ActivateBestChain step
     // during initial sync and reindex, and ActivateBestChain then waited for the queue to
     // drain (LimitValidationInterfaceQueue). The flag is set and cleared only under cs_main,
-    // so when it reads false the tracker held no announcement at the last cs_main section
-    // and there is nothing to forget.
+    // and m_txrequest is only touched under cs_main. When the flag reads false, the tracker
+    // held no announcement at the last cs_main section. An announcement added concurrently
+    // (its AlreadyHaveTx() check ran before the insertions above) may then stay in the
+    // tracker for a transaction of this block; SendMessages() checks AlreadyHaveTx() again
+    // before requesting and forgets it there, so it is never requested.
     if (m_txrequest_maybe_nonempty.load(std::memory_order_acquire)) {
         LOCK(cs_main);
         for (const auto& ptx : pblock->vtx) {

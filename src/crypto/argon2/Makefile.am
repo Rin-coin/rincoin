@@ -76,6 +76,6 @@ libargon2_avx2_a_CPPFLAGS = $(AM_CPPFLAGS) -DENABLE_AVX2
 libargon2_avx2_a_SOURCES = argon2_avx2.c
 
 # AVX-512 optimized library (512-bit SIMD)
-libargon2_avx512_a_CFLAGS = $(AM_CFLAGS) -mavx512f -mavx512dq
+libargon2_avx512_a_CFLAGS = $(AM_CFLAGS) -mavx512f
 libargon2_avx512_a_CPPFLAGS = $(AM_CPPFLAGS) -DENABLE_AVX512
 libargon2_avx512_a_SOURCES = argon2_avx512.c

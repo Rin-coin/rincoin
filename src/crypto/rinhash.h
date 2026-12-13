@@ -16,6 +16,10 @@ uint256 RinHash(const CBlockHeader& block);
 //! Name of the Argon2 implementation RinHash uses on this CPU (after its self-test).
 std::string RinHashImplementation();
 
+//! True when the optimized Argon2 implementation chosen for this CPU gave a wrong result
+//! in its self-test, so RinHash uses the reference implementation.
+bool RinHashSelfTestFailed();
+
 //! Process-wide RinHash call statistics (relaxed atomics). Defined only in builds
 //! configured with --enable-sync-perf (see util/syncperf.h).
 struct RinHashStats {

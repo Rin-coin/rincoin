@@ -1284,6 +1284,9 @@ bool AppInitSanityChecks()
     std::string sha256_algo = SHA256AutoDetect();
     LogPrintf("Using the '%s' SHA256 implementation\n", sha256_algo);
     LogPrintf("RinHash: using the %s Argon2 implementation\n", RinHashImplementation());
+    if (RinHashSelfTestFailed()) {
+        InitWarning(_("The optimized RinHash implementation for this CPU failed its self-test, so the slower reference implementation is used. Please report this, with the CPU model, to the developers."));
+    }
     RandomInit();
     ECC_Start();
     globalVerifyHandle.reset(new ECCVerifyHandle());

@@ -1334,15 +1334,7 @@ bool ReadBlockFromDisk(CBlock& block, const FlatFilePos& pos, const Consensus::P
     return true;
 }
 
-/**
- * True when all six header fields of `header` equal those of `index`. The block hash
- * (= PoW hash) is a function of exactly these 80 bytes, and the hash of every block
- * index entry was computed by RinHash from these fields, with its proof of work checked,
- * when the entry was created (AcceptBlockHeader) or loaded (LoadBlockIndexGuts). So a
- * match proves header.GetHash() == index.GetBlockHash() and a valid proof of work
- * without recomputing the memory-hard hash.
- */
-static bool HeaderMatchesIndex(const CBlockHeader& header, const CBlockIndex& index)
+bool HeaderMatchesIndex(const CBlockHeader& header, const CBlockIndex& index)
 {
     const uint256 prev = index.pprev ? index.pprev->GetBlockHash() : uint256();
     return header.nVersion == index.nVersion &&
@@ -4256,23 +4248,30 @@ void PrecomputeHeaderHashes(const std::vector<CBlockHeader>& headers,
     powHashes.assign(N, uint256());
     if (N == 0) return;
 
-    std::vector<uint8_t> known(N, 0); // not vector<bool>: written concurrently below
+    std::vector<uint8_t> known(N, 0);
     {
         LOCK(cs_main);
         for (size_t i = 0; i + 1 < N; ++i) {
             const uint256& candidate = headers[i + 1].hashPrevBlock;
             const CBlockIndex* pindex = LookupBlockIndex(candidate);
-            if (pindex && HeaderMatchesIndex(headers[i], *pindex)) {
+            // Below BLOCK_VALID_TREE an entry holds no header: LoadBlockIndex creates such an
+            // empty entry, every field zero, for a parent that has no record of its own.
+            // Failed entries keep their validity bits and still qualify.
+            if (pindex && (pindex->nStatus & BLOCK_VALID_MASK) >= BLOCK_VALID_TREE && HeaderMatchesIndex(headers[i], *pindex)) {
                 hashes[i] = candidate;
                 known[i] = 1;
             }
         }
     }
 
-    ParallelFor(N, /*max_threads=*/16, /*min_per_thread=*/4, [&](size_t i) {
-        if (!known[i]) hashes[i] = headers[i].GetHash();
-        powHashes[i] = hashes[i]; // GetPoWHash() == GetHash() for Rincoin
+    std::vector<size_t> unknown;
+    for (size_t i = 0; i < N; ++i) {
+        if (!known[i]) unknown.push_back(i);
+    }
+    ParallelFor(unknown.size(), /*max_threads=*/16, /*min_per_thread=*/4, [&](size_t k) {
+        hashes[unknown[k]] = headers[unknown[k]].GetHash();
     });
+    powHashes = hashes; // GetPoWHash() == GetHash() for Rincoin
 }
 
 // Original signature — pre-computes hashes then forwards to the overload
@@ -5615,7 +5614,12 @@ void LoadExternalBlockFile(const CChainParams& chainparams, FILE* fileIn, FlatFi
             }
 
             SYNC_PERF(const int64_t le_tp = GetTimeMicros();)
-            ParallelFor(batch.size(), /*max_threads=*/16, /*min_per_thread=*/8, [&](size_t i) { batch[i].block->GetHash(); });
+            try {
+                ParallelFor(batch.size(), /*max_threads=*/16, /*min_per_thread=*/8, [&](size_t i) { batch[i].block->GetHash(); });
+            } catch (const std::exception&) {
+                // Only a cache warm-up: each block is hashed again below, inside the
+                // per-block error handling, exactly as without the warm-up.
+            }
             SYNC_PERF(t_hash += GetTimeMicros() - le_tp;)
 
             for (ReadBlock& read_block : batch) {
