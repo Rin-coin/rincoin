@@ -240,6 +240,7 @@ BITCOIN_TESTS =\
   test/fs_tests.cpp \
   test/getarg_tests.cpp \
   test/hash_tests.cpp \
+  test/header_batch_tests.cpp \
   test/header_shortcut_tests.cpp \
   test/interfaces_tests.cpp \
   test/key_io_tests.cpp \

@@ -4314,7 +4314,11 @@ bool ChainstateManager::ProcessNewBlockHeaders(const std::vector<CBlockHeader>& 
         int64_t adjustedTime = GetAdjustedTime();
         auto t_phase1 = std::chrono::steady_clock::now();
 
-        for (size_t i = 0; i < hdr_count; i++) {
+        // A header that fails here ends the batch, but the headers added before it still
+        // get the difficulty check of phase 2, and the best header is restored if one of
+        // them fails it: sequential processing would have checked each of them in full.
+        CBlockIndex* const best_header_before = pindexBestHeader;
+        const auto add_header = [&](size_t i) -> bool {
             const CBlockHeader& header = headers[i];
             const uint256& hash = hashes[i];
 
@@ -4328,7 +4332,7 @@ bool ChainstateManager::ProcessNewBlockHeaders(const std::vector<CBlockHeader>& 
                 }
                 if (ppindex) *ppindex = pindex;
                 dup_count++;
-                continue;
+                return true;
             }
 
             new_count++;
@@ -4379,6 +4383,14 @@ bool ChainstateManager::ProcessNewBlockHeaders(const std::vector<CBlockHeader>& 
             if (ppindex) *ppindex = pindex;
 
             new_hdrs.push_back({i, pindex, pindexPrev});
+            return true;
+        };
+        bool all_added = true;
+        for (size_t i = 0; i < hdr_count; i++) {
+            if (!add_header(i)) {
+                all_added = false;
+                break;
+            }
         }
 
         auto t_phase1_end = std::chrono::steady_clock::now();
@@ -4420,12 +4432,24 @@ bool ChainstateManager::ProcessNewBlockHeaders(const std::vector<CBlockHeader>& 
                         new_hdrs[k].pindex->nStatus |= BLOCK_FAILED_CHILD;
                         setDirtyBlockIndex.insert(new_hdrs[k].pindex);
                     }
+                    // The best header may have moved to one of the entries just marked
+                    // failed: take the best of the one before the batch and the entries
+                    // that passed, as sequential processing would have left it.
+                    pindexBestHeader = best_header_before;
+                    for (size_t k = 0; k < j; k++) {
+                        if (pindexBestHeader == nullptr || pindexBestHeader->nChainWork < new_hdrs[k].pindex->nChainWork) {
+                            pindexBestHeader = new_hdrs[k].pindex;
+                        }
+                    }
                     state.Invalid(BlockValidationResult::BLOCK_INVALID_HEADER, "bad-diffbits", "incorrect proof of work");
                     return error("%s: DGW check failed for block %s at batch position %zu",
                                  __func__, hashes[new_hdrs[j].idx].ToString(), j);
                 }
             }
         }
+
+        // A header failed in phase 1 (state holds why); the headers before it passed both phases.
+        if (!all_added) return false;
 
         ::ChainstateActive().CheckBlockIndex(chainparams.GetConsensus());
 
