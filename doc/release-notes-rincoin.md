@@ -58,6 +58,13 @@ Changes since `v1.2.0`:
   implementation that reported a client version of 1.2.0 or higher would be taken for
   a release with these rules; the implementations known today report lower versions.)
 
+- **Peers of the 1.1.0 releases are disconnected from the transition height.** The
+  minimum peer protocol version from height 840,000 rises from `70018` to `70019`, the
+  version of the 1.2 line. The 1.1.0 releases advertise `70018` and follow other rules
+  from that height, so a 1.2.1 node past the transition no longer keeps connections to
+  them. Below the transition height nothing changes (`70017`), and the same holds on
+  the test networks from their transition heights.
+
 - **Release binaries report their version.** The Linux binaries of 1.2.0 report
   `v1.2.0.0-unk` instead of `v1.2.0`: the image they were built in had no git, so the
   build could not read the tag. The images now have git, and `contrib/build_release.sh`

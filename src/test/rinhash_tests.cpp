@@ -78,10 +78,10 @@ BOOST_AUTO_TEST_CASE(rinhash_peer_proto_floor_params)
 {
     struct Case { std::string net; int height; int floor; };
     const Case cases[] = {
-        {CBaseChainParams::MAIN,    840000, 70018},
-        {CBaseChainParams::TESTNET,   8400, 70018},
-        {CBaseChainParams::REGTEST,    840, 70018},
-        {CBaseChainParams::PREVIEW,    840, 70018},
+        {CBaseChainParams::MAIN,    840000, 70019},
+        {CBaseChainParams::TESTNET,   8400, 70019},
+        {CBaseChainParams::REGTEST,    840, 70019},
+        {CBaseChainParams::PREVIEW,    840, 70019},
     };
     for (const auto& c : cases) {
         SelectParams(c.net);
@@ -91,7 +91,7 @@ BOOST_AUTO_TEST_CASE(rinhash_peer_proto_floor_params)
         // 70017 MWEB baseline holds from genesis up to just below the bump height.
         BOOST_CHECK_EQUAL(consensus.MinPeerProtoVersionFloorAt(0), 70017);
         BOOST_CHECK_EQUAL(consensus.MinPeerProtoVersionFloorAt(c.height - 1), 70017);
-        // The RinHash floor applies at and after the bump height.
+        // The floor of the 1.2 line (70019) applies at and after the bump height.
         BOOST_CHECK_EQUAL(consensus.MinPeerProtoVersionFloorAt(c.height), c.floor);
         BOOST_CHECK_EQUAL(consensus.MinPeerProtoVersionFloorAt(c.height + 1), c.floor);
     }

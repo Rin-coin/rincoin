@@ -248,10 +248,14 @@ below the floor in force are disconnected during the version handshake.
 
 | Network  | From genesis | From the transition height |
 | -------- | ------------ | -------------------------- |
-| mainnet  | `70017`      | `70018` from `840,000` |
-| testnet  | `70017`      | `70018` from `8,400` |
-| regtest  | `70017`      | `70018` from `840` |
-| preview  | `70017`      | `70018` from `840` |
+| mainnet  | `70017`      | `70019` from `840,000` |
+| testnet  | `70017`      | `70019` from `8,400` |
+| regtest  | `70017`      | `70019` from `840` |
+| preview  | `70017`      | `70019` from `840` |
+
+Up to 1.2.0 the floor from the transition height was `70018`, which the 1.1.0
+releases also advertise. Since 1.2.1 it is `70019`, so a node past the transition
+height connects only to peers of the 1.2 line.
 
 See `rinhash_peer_proto_floor_params` in
 [`src/test/rinhash_tests.cpp`](../src/test/rinhash_tests.cpp) and

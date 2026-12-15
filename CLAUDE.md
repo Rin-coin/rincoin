@@ -166,7 +166,7 @@ Rincoin behaviour", start here:
   [src/consensus/params.h](src/consensus/params.h), enforced during the version
   handshake in [src/net_processing.cpp](src/net_processing.cpp). It is a
   height-scheduled *networking policy* (disconnect peers below the floor); it
-  does not affect block validity. Mainnet schedule: `{0, 70017}, {840000, 70018}`.
+  does not affect block validity. Mainnet schedule: `{0, 70017}, {840000, 70019}` (`70018` up to 1.2.0).
   Read the active tip under `cs_main` here — a race there has already been fixed
   once.
 - **Client/protocol identity** — `CLIENT_NAME` in

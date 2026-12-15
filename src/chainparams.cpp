@@ -212,14 +212,14 @@ public:
         consensus.DGWHeight = 30000; // Dark Gravity Wave (DGW) difficulty adjustment algorithm
         // Peer-protocol-version floor schedule (height -> min version): 70017 is
         // the MWEB-capable baseline required from genesis (symbolic: the network
-        // already runs >= 70017); 70018 (RinHash-aware) is required from the
-        // fourth-halving boundary onward.
+        // already runs >= 70017); 70019 (the 1.2 line, which follows the rules
+        // of the transition) is required from the transition height onward.
         // Height-840,000 transition (S6/b subsidy, sig_fork_id, activation-block coinbase rule).
         SetS6bSchedule(consensus);
         assert(consensus.nS6bHeight == 840000);
         assert(consensus.vS6bSubsidyPhases.back().nStartHeight == 234587500);
         assert(800 * COIN * (int64_t)consensus.nSubsidyHalvingInterval == MAX_MONEY);
-        consensus.vMinPeerProtoVersionFloors = {{0, 70017}, {consensus.nS6bHeight, 70018}};
+        consensus.vMinPeerProtoVersionFloors = {{0, 70017}, {consensus.nS6bHeight, 70019}};
         consensus.vDeployments[Consensus::DEPLOYMENT_TESTDUMMY].bit = 28;
         consensus.vDeployments[Consensus::DEPLOYMENT_TESTDUMMY].nStartTime = Consensus::BIP9Deployment::NEVER_ACTIVE;
         consensus.vDeployments[Consensus::DEPLOYMENT_TESTDUMMY].nTimeout = Consensus::BIP9Deployment::NO_TIMEOUT;
@@ -596,8 +596,8 @@ public:
         assert(consensus.nS6bHeight == 8400);
         assert(consensus.vS6bSubsidyPhases.back().nStartHeight == 2345875);
         // Peer-protocol-version floor schedule (height -> min version): 70017
-        // MWEB-capable baseline from genesis, 70018 from the transition height.
-        consensus.vMinPeerProtoVersionFloors = {{0, 70017}, {consensus.nS6bHeight, 70018}};
+        // MWEB-capable baseline from genesis, 70019 from the transition height.
+        consensus.vMinPeerProtoVersionFloors = {{0, 70017}, {consensus.nS6bHeight, 70019}};
         consensus.vDeployments[Consensus::DEPLOYMENT_TESTDUMMY].bit = 28;
         consensus.vDeployments[Consensus::DEPLOYMENT_TESTDUMMY].nStartTime = Consensus::BIP9Deployment::NEVER_ACTIVE;
         consensus.vDeployments[Consensus::DEPLOYMENT_TESTDUMMY].nTimeout = Consensus::BIP9Deployment::NO_TIMEOUT;
@@ -700,8 +700,8 @@ public:
         assert(consensus.nS6bHeight == 840);
         assert(consensus.vS6bSubsidyPhases.back().nStartHeight == 234587);
         // Peer-protocol-version floor schedule (height -> min version): 70017
-        // MWEB-capable baseline from genesis, 70018 from the transition height.
-        consensus.vMinPeerProtoVersionFloors = {{0, 70017}, {consensus.nS6bHeight, 70018}};
+        // MWEB-capable baseline from genesis, 70019 from the transition height.
+        consensus.vMinPeerProtoVersionFloors = {{0, 70017}, {consensus.nS6bHeight, 70019}};
         consensus.nPowTargetTimespan = 33 * 60 * 60; // 33hour
         consensus.nPowTargetSpacing = 60; // match mainnet spacing (regtest convention)
         consensus.fPowAllowMinDifficultyBlocks = true;
@@ -897,8 +897,8 @@ public:
         assert(consensus.nS6bHeight == 840);
         assert(consensus.vS6bSubsidyPhases.back().nStartHeight == 234587);
         // Peer-protocol-version floor schedule (height -> min version): 70017
-        // MWEB-capable baseline from genesis, 70018 from the transition height.
-        consensus.vMinPeerProtoVersionFloors = {{0, 70017}, {consensus.nS6bHeight, 70018}};
+        // MWEB-capable baseline from genesis, 70019 from the transition height.
+        consensus.vMinPeerProtoVersionFloors = {{0, 70017}, {consensus.nS6bHeight, 70019}};
         consensus.vDeployments[Consensus::DEPLOYMENT_TESTDUMMY].bit = 28;
         consensus.vDeployments[Consensus::DEPLOYMENT_TESTDUMMY].nStartTime = Consensus::BIP9Deployment::NEVER_ACTIVE;
         consensus.vDeployments[Consensus::DEPLOYMENT_TESTDUMMY].nTimeout = Consensus::BIP9Deployment::NO_TIMEOUT;
