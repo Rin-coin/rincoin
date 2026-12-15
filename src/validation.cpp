@@ -23,6 +23,7 @@
 #include <mw/node/CoinsView.h>
 #include <mweb/mweb_db.h>
 #include <mweb/mweb_node.h>
+#include <mweb/mweb_policy.h>
 #include <node/ui_interface.h>
 #include <optional.h>
 #include <policy/fees.h>
@@ -109,6 +110,10 @@ bool CBlockIndexWorkComparator::operator()(const CBlockIndex *pa, const CBlockIn
 }
 
 ChainstateManager g_chainman;
+
+// Serialize block storage and activation so concurrent same-hash bodies
+// cannot connect one representation while retaining another on disk.
+static Mutex g_process_new_block_mutex;
 
 CChainState& ChainstateActive()
 {
@@ -374,11 +379,78 @@ static bool IsCurrentForFeeEstimation() EXCLUSIVE_LOCKS_REQUIRED(cs_main)
  * and instead just erase from the mempool as needed.
  */
 
+/** Rincoin 840k: a reorganization moved the tip across height nS6bHeight - 1, so
+ *  UpdateMempoolForReorg() must re-check the mempool against the signature-hash
+ *  regime of the new next block. */
+static bool g_sigfork_boundary_touched GUARDED_BY(cs_main) = false;
+
+bool CheckInputsForSigForkRegime(const CTransaction& tx, const CCoinsViewCache& view, const Consensus::Params& consensus, int nHeight)
+{
+    PrecomputedTransactionData txdata;
+    txdata.SetSigForkId(consensus.sigForkId, nHeight >= consensus.nS6bHeight);
+    TxValidationState state;
+    return CheckInputScripts(tx, state, view, STANDARD_SCRIPT_VERIFY_FLAGS, /* cacheSigStore */ false,
+                             /* cacheFullScriptStore */ false, txdata);
+}
+
+/**
+ * Rincoin 840k: drop every mempool transaction whose scripts do not verify
+ * under the signature-hash regime of the next block.
+ *
+ * The regime of the next block changes exactly when the tip moves onto or off
+ * height nS6bHeight - 1. Transactions accepted before that move were checked
+ * under the other regime; most of them can never be mined now, and a single one
+ * left behind would make every block template fail its validity check. They are
+ * removed here, together with their descendants, with the usual wallet
+ * notifications. Transactions without signature checks are unaffected and stay.
+ *
+ * Must run only while the mempool is consistent: directly after a block is
+ * connected outside a reorganization, or at the end of UpdateMempoolForReorg().
+ * In the middle of a reorganization mempool entries may spend outputs of
+ * transactions that are still waiting in the disconnect pool.
+ */
+static void RemoveForSigForkBoundary(CTxMemPool& pool, CChainState& chainstate, const CChainParams& chainparams) EXCLUSIVE_LOCKS_REQUIRED(cs_main, pool.cs)
+{
+    AssertLockHeld(cs_main);
+    AssertLockHeld(pool.cs);
+    if (pool.size() == 0) return;
+
+    const Consensus::Params& consensus = chainparams.GetConsensus();
+    const int next_height = chainstate.m_chain.Height() + 1;
+
+    CCoinsViewMemPool viewMemPool(&chainstate.CoinsTip(), pool);
+    CCoinsViewCache view(&viewMemPool);
+
+    std::vector<CTransactionRef> vRemove;
+    for (const CTxMemPoolEntry& entry : pool.mapTx) {
+        const CTransaction& tx = entry.GetTx();
+        if (tx.IsMWEBOnly()) continue;
+        // Only called when the mempool is consistent, so every input is either in the
+        // UTXO set or created by another mempool transaction. Be defensive anyway:
+        // a transaction with unavailable inputs is left to the regular reorg handling.
+        if (!view.HaveInputs(tx)) continue;
+        if (!CheckInputsForSigForkRegime(tx, view, consensus, next_height)) {
+            vRemove.push_back(entry.GetSharedTx());
+        }
+    }
+    for (const CTransactionRef& tx : vRemove) {
+        pool.removeRecursive(*tx, MemPoolRemovalReason::REORG);
+    }
+    if (!vRemove.empty()) {
+        LogPrintf("Removed %u mempool transaction(s) signed for the other side of the height-%d transition\n", vRemove.size(), consensus.nS6bHeight);
+    }
+}
+
 static void UpdateMempoolForReorg(CTxMemPool& mempool, DisconnectedBlockTransactions& disconnectpool, bool fAddToMempool) EXCLUSIVE_LOCKS_REQUIRED(cs_main, mempool.cs)
 {
     AssertLockHeld(cs_main);
     AssertLockHeld(mempool.cs);
-    if (disconnectpool.queuedTx.empty()) return;
+    const bool fSigForkBoundary = g_sigfork_boundary_touched;
+    g_sigfork_boundary_touched = false;
+    if (disconnectpool.queuedTx.empty()) {
+        if (fSigForkBoundary) RemoveForSigForkBoundary(mempool, ::ChainstateActive(), Params());
+        return;
+    }
     std::vector<uint256> vHashUpdate;
     // disconnectpool's insertion_order index sorts the entries from
     // oldest to newest, but the oldest entry will be the last tx from the
@@ -411,6 +483,10 @@ static void UpdateMempoolForReorg(CTxMemPool& mempool, DisconnectedBlockTransact
 
     // We also need to remove any now-immature transactions
     mempool.removeForReorg(&::ChainstateActive().CoinsTip(), ::ChainActive().Tip()->nHeight + 1, STANDARD_LOCKTIME_VERIFY_FLAGS);
+    // Rincoin 840k: and anything signed for the other side of the transition, if
+    // this reorganization crossed it (resurrected transactions were already
+    // checked against the new next block by AcceptToMemoryPool above).
+    if (fSigForkBoundary) RemoveForSigForkBoundary(mempool, ::ChainstateActive(), Params());
     // Re-limit mempool size, in case we added any transactions
     LimitMempoolSize(mempool, gArgs.GetArg("-maxmempool", DEFAULT_MAX_MEMPOOL_SIZE) * 1000000, std::chrono::hours{gArgs.GetArg("-mempoolexpiry", DEFAULT_MEMPOOL_EXPIRY)});
 }
@@ -586,6 +662,18 @@ bool MemPoolAccept::PreChecks(ATMPArgs& args, Workspace& ws)
         return state.Invalid(TxValidationResult::TX_NOT_STANDARD, "mweb-before-activation");
     }
 
+    // MWEB: Reject oversized MWEB transactions under relay policy *before* the
+    // expensive signature/rangeproof verification in MWEB::Node::CheckTransaction.
+    // The consensus limits allow a single tx to carry a whole block's worth of
+    // inputs/outputs; verifying that for an unpaid, invalid tx would be a
+    // cheap-to-relay, expensive-to-verify DoS.
+    if (fRequireStandard && tx.HasMWEBTx()) {
+        std::string mweb_reason;
+        if (!MWEB::Policy::CheckWeight(tx, mweb_reason)) {
+            return state.Invalid(TxValidationResult::TX_NOT_STANDARD, mweb_reason);
+        }
+    }
+
     // MWEB: Check MWEB tx
     if (!MWEB::Node::CheckTransaction(tx, state)) {
         return false; // state filled in by CheckTransaction
@@ -598,37 +686,12 @@ bool MemPoolAccept::PreChecks(ATMPArgs& args, Workspace& ws)
     // HogEx is only valid in a block, not as a loose transaction
     if (tx.IsHogEx())
         return state.Invalid(TxValidationResult::TX_CONSENSUS, "hogex");
-
+		
     // Rather not work on nonstandard transactions (unless -testnet/-regtest)
     std::string reason;
     if (fRequireStandard && !IsStandardTx(tx, reason))
         return state.Invalid(TxValidationResult::TX_NOT_STANDARD, reason);
 
-    // Rincoin RIN3: mempool-level enforcement (prevents Mempool Zombie DoS).
-    // Coinbase (L595) and HogEx (L599) are already rejected above; only
-    // user txs and MWEBOnly reach here. MWEBOnly is exempt (same as
-    // ContextualCheckBlock). At next-block height >= nRinHashForkHeight,
-    // legacy-nVersion txs can never be mined — block them at entry.
-    //
-    // Classified TX_RECENT_CONSENSUS_CHANGE, not TX_CONSENSUS. RIN3 is a
-    // consensus rule newer than SegWit, which is precisely what that enum
-    // value is reserved for. MaybePunishNodeForTx scores TX_CONSENSUS at
-    // 100 — instant discouragement — while TX_RECENT_CONSENSUS_CHANGE
-    // carries no score. A peer relaying a pre-fork legacy tx across the
-    // boundary (an honest node with mempool residue, or a non-upgraded
-    // node following our chain) must not be disconnected for it; with
-    // 60-second blocks the recentRejects filter re-arms every tip change,
-    // so the punishment would recur rather than fire once. The tx is
-    // still rejected and never mined — only the DoS score differs.
-    // ContextualCheckBlock retains BLOCK_CONSENSUS. See RIP-0009 §3.
-    if (!tx.IsMWEBOnly()) {
-        const int next_height = ::ChainActive().Tip()->nHeight + 1;
-        if (next_height >= args.m_chainparams.GetConsensus().nRinHashForkHeight
-            && tx.nVersion != CTransaction::RIN_FORK_TX_VERSION) {
-            return state.Invalid(TxValidationResult::TX_RECENT_CONSENSUS_CHANGE,
-                                  "bad-tx-rinhash-version");
-        }
-    }
     // Do not work on transactions that are too small.
     // A transaction with 1 segwit input and 1 P2WPHK output has non-witness size of 82 bytes.
     // Transactions smaller than this are not relayed to mitigate CVE-2017-12842 by not relaying
@@ -992,6 +1055,30 @@ bool MemPoolAccept::PolicyScriptChecks(ATMPArgs& args, Workspace& ws, Precompute
     // Check input scripts and signatures.
     // This is done last to help prevent CPU exhaustion denial-of-service attacks.
     if (!CheckInputScripts(tx, state, m_view, scriptVerifyFlags, true, false, txdata)) {
+        // Rincoin 840k: a transaction whose scripts fail under the signature-hash
+        // regime of the next block but pass under the other regime is not a broken
+        // or malicious transaction. It was signed for the other side of the
+        // height-840,000 transition: residue from before it, or a wallet or peer
+        // that is a block ahead of us right at the boundary. Reject it with the
+        // non-punitive TX_RECENT_CONSENSUS_CHANGE so the relaying peer is not
+        // penalized; it still never enters the mempool, so it cannot stall block
+        // assembly.
+        {
+            PrecomputedTransactionData other_txdata = txdata;
+            other_txdata.SetSigForkId(txdata.m_sig_fork_id, !txdata.m_sig_fork_id_active);
+            TxValidationState state_shadow;
+            if (CheckInputScripts(tx, state_shadow, m_view, scriptVerifyFlags, /* cacheSigStore */ false, /* cacheFullScriptStore */ false, other_txdata)) {
+                if (txdata.m_sig_fork_id_active) {
+                    state.Invalid(TxValidationResult::TX_RECENT_CONSENSUS_CHANGE,
+                            "old-style-sig-fork-id", "signatures are valid only under the signature hash used before the transition height");
+                } else {
+                    state.Invalid(TxValidationResult::TX_RECENT_CONSENSUS_CHANGE,
+                            "new-style-sig-fork-id", "signatures are valid only under the signature hash used from the transition height");
+                }
+                return false;
+            }
+        }
+
         // SCRIPT_VERIFY_CLEANSTACK requires SCRIPT_VERIFY_WITNESS, so we
         // need to turn both off, and compare against just turning off CLEANSTACK
         // to see if the failure is specifically due to witness validation.
@@ -1101,6 +1188,16 @@ bool MemPoolAccept::AcceptSingleTransaction(const CTransactionRef& ptx, ATMPArgs
     // checks first and avoid hashing and signature verification unless those
     // checks pass, to mitigate CPU exhaustion denial-of-service attacks.
     PrecomputedTransactionData txdata;
+
+    // Rincoin 840k: height-840,000 sig_fork_id activation, keyed off
+    // the height this transaction would confirm at if accepted now -- the
+    // same "confirming height" semantics CheckTxInputs() already uses via
+    // GetSpendHeight() above in PreChecks().
+    {
+        const Consensus::Params& fork_params = args.m_chainparams.GetConsensus();
+        const int nSpendHeight = GetSpendHeight(m_view);
+        txdata.SetSigForkId(fork_params.sigForkId, nSpendHeight >= fork_params.nS6bHeight);
+    }
 
     if (!PolicyScriptChecks(args, workspace, txdata)) return false;
 
@@ -1293,78 +1390,50 @@ bool ReadRawBlockFromDisk(std::vector<uint8_t>& block, const CBlockIndex* pindex
     return ReadRawBlockFromDisk(block, block_pos, message_start);
 }
 
-CAmount GetBlockSubsidy(int nHeight, const Consensus::Params& consensusParams)
+/**
+ * Maximum block subsidy from the height-840,000 transition onward (S6/b): four
+ * fixed-value phases (4 / 2 / 1 / 0.6 RIN) followed by zero from a terminal
+ * height derived from the 168,000,000 RIN issuance ceiling. The normative
+ * description and frozen vectors are in
+ * analysis/Rincoin_840k_S6B_Consensus_Change_Specification of the consensus-840k
+ * repository; the per-network table is built by SetS6bSchedule() in
+ * chainparams.cpp.
+ *
+ * A plain scan over a small sorted table (see Consensus::Params::S6bSubsidyPhase):
+ * the terminal phase is just another row with nSubsidy == 0, and the cost does
+ * not depend on the height.
+ */
+static CAmount GetBlockSubsidyS6b(int nHeight, const Consensus::Params& consensusParams)
 {
-    // Rincoin Customized Halving Schedule (Scenario II)
-    // Phase boundaries are expressed as multiples of nSubsidyHalvingInterval.
-    // This dynamic scaling allows Mainnet (interval=210,000) and Regtest
-    // (interval=210) to share the same consensus rule with proportional timing.
-    //
-    // Mainnet schedule (interval = 210,000):
-    //   Phase 0 (0 ~ 209,999):              50    RIN  [interval×0 .. ×1)
-    //   Phase 1 (210,000 ~ 419,999):        25    RIN  [interval×1 .. ×2)
-    //   Phase 2 (420,000 ~ 629,999):        12.5  RIN  [interval×2 .. ×3)
-    //   Phase 3 (630,000 ~ 839,999):         6.25 RIN  [interval×3 .. ×4)
-    //   Phase 4 (840,000 ~ 2,099,999):       4    RIN  [interval×4 .. ×10) ← CH activated
-    //   Phase 5 (2,100,000 ~ 4,199,999):     2    RIN  [interval×10 .. ×20)
-    //   Phase 6 (4,200,000 ~ 6,299,999):     1    RIN  [interval×20 .. ×30)
-    //   Terminal (6,300,000 ~ perpetual):    0.6  RIN  [interval×30 .. ∞)
-    const int interval = consensusParams.nSubsidyHalvingInterval;
+    const auto& phases = consensusParams.vS6bSubsidyPhases;
+    assert(!phases.empty());
+    assert(phases.front().nStartHeight == consensusParams.nS6bHeight);
 
-    // Phase 4+: explicit piecewise schedule (Customized Halving)
-    if (nHeight >= 30 * interval) return CAmount(60000000);  // Terminal: 0.6 RIN
-    if (nHeight >= 20 * interval) return 1 * COIN;           // Phase 6
-    if (nHeight >= 10 * interval) return 2 * COIN;           // Phase 5
-    if (nHeight >=  4 * interval) return 4 * COIN;           // Phase 4 [CH]
-
-    // Phase 0-3: standard halving via bit shift
-    int halvings = nHeight / interval;
-    CAmount nSubsidy = 50 * COIN;
-    nSubsidy >>= halvings;
+    CAmount nSubsidy = 0;
+    for (const auto& phase : phases) {
+        if (phase.nStartHeight > nHeight) {
+            break;
+        }
+        nSubsidy = phase.nSubsidy;
+    }
     return nSubsidy;
 }
 
-CAmount GetSupplyCap(const Consensus::Params& consensusParams)
+CAmount GetBlockSubsidy(int nHeight, const Consensus::Params& consensusParams)
 {
-    return SUPPLY_CAP_PER_INTERVAL * (int64_t)consensusParams.nSubsidyHalvingInterval;
-}
-
-/** Cumulative scheduled subsidy for blocks [0, nHeight), in satoshi,
- *  clamped at the derived supply cap.
- *
- *  Closed form over the Customized Halving phase boundaries (RIP-0002):
- *  no chainstate access, no CBlockIndex field, reorg-safe. Unit tests
- *  pin this against a brute-force sum of GetBlockSubsidy() so the two
- *  cannot drift apart.
- *
- *  Accounting only: emission is still governed solely by
- *  GetBlockSubsidy(). Enforcement of the cap is deferred to a future
- *  RIP (see whitepaper v1.6.4 Sec.3 Scenario II, t_trans).
- */
-CAmount GetTotalSubsidy(int nHeight, const Consensus::Params& consensusParams)
-{
-    if (nHeight <= 0) return 0;
-    const int64_t interval = consensusParams.nSubsidyHalvingInterval;
-    const int64_t h = nHeight;
-    CAmount nTotal = 0;
-    // Phases 0-3: 50 -> 25 -> 12.5 -> 6.25 RIN, one interval each
-    for (int k = 0; k < 4; ++k) {
-        const int64_t lo = k * interval;
-        const int64_t hi = std::min(h, (k + 1) * interval);
-        if (hi > lo) nTotal += (hi - lo) * ((50 * COIN) >> k);
+    if (nHeight >= consensusParams.nS6bHeight) {
+        return GetBlockSubsidyS6b(nHeight, consensusParams);
     }
-    // Phase 4 [4I,10I): 4 RIN
-    { const int64_t lo = 4*interval, hi = std::min(h, 10*interval);
-      if (hi > lo) nTotal += (hi - lo) * (4 * COIN); }
-    // Phase 5 [10I,20I): 2 RIN
-    { const int64_t lo = 10*interval, hi = std::min(h, 20*interval);
-      if (hi > lo) nTotal += (hi - lo) * (2 * COIN); }
-    // Phase 6 [20I,30I): 1 RIN
-    { const int64_t lo = 20*interval, hi = std::min(h, 30*interval);
-      if (hi > lo) nTotal += (hi - lo) * (1 * COIN); }
-    // Terminal [30I, h): 0.6 RIN
-    if (h > 30*interval) nTotal += (h - 30*interval) * CAmount(60000000);
-    return std::min(nTotal, GetSupplyCap(consensusParams));
+
+    int halvings = nHeight / consensusParams.nSubsidyHalvingInterval;
+    // Force block reward to zero when right shift is undefined.
+    if (halvings >= 64)
+        return 0;
+
+    CAmount nSubsidy = 50 * COIN;
+    // Subsidy is cut in half every 210,000 blocks which will occur approximately every 4 years.
+    nSubsidy >>= halvings;
+    return nSubsidy;
 }
 
 CoinsViews::CoinsViews(
@@ -1397,6 +1466,13 @@ void CChainState::InitCoinsDB(
 
     m_coins_views = MakeUnique<CoinsViews>(
         leveldb_name, cache_size_bytes, in_memory, should_wipe);
+
+    // LookupBlockIndex() and CoinsDB() both require cs_main, and the MWEB view
+    // initialization below reads the best block and the coins database. cs_main
+    // is a recursive mutex, so taking it here is safe whether or not a caller
+    // already holds it (without it, DEBUG_LOCKORDER builds abort on the
+    // AssertLockHeld(cs_main) in LookupBlockIndex).
+    LOCK(cs_main);
 
     CBlock block;
     CBlockIndex* pindex = LookupBlockIndex(CoinsDB().GetBestBlock());
@@ -1674,7 +1750,17 @@ bool CheckInputScripts(const CTransaction& tx, TxValidationState &state, const C
     // transaction).
     uint256 hashCacheEntry;
     CSHA256 hasher = g_scriptExecutionCacheHasher;
-    hasher.Write(tx.GetWitnessHash().begin(), 32).Write((unsigned char*)&flags, sizeof(flags)).Finalize(hashCacheEntry.begin());
+    hasher.Write(tx.GetWitnessHash().begin(), 32).Write((unsigned char*)&flags, sizeof(flags));
+    // Rincoin 840k: the signature-hash regime of the height-840,000 transition
+    // changes which signatures are valid without changing `flags` (it is not a
+    // SCRIPT_VERIFY_* toggle), so two calls with an identical (witness_hash, flags)
+    // pair can require different results depending on whether the confirming
+    // height is >= nS6bHeight. Fold the regime into the cache key, or a script
+    // check cached as valid on one side of the transition could produce a stale
+    // hit on the other (after a reorganization across it, or in tests that move
+    // the tip back and forth on purpose).
+    const unsigned char fork_id_active_byte = txdata.m_sig_fork_id_active ? 1 : 0;
+    hasher.Write(&fork_id_active_byte, 1).Finalize(hashCacheEntry.begin());
     AssertLockHeld(cs_main); //TODO: Remove this requirement by making CuckooCache not require external locks
     if (g_scriptExecutionCache.contains(hashCacheEntry, !cacheFullScriptStore)) {
         return true;
@@ -1920,7 +2006,7 @@ DisconnectResult CChainState::DisconnectBlock(const CBlock& block, const CBlockI
         try {
             view.GetMWEBCacheView()->UndoBlock(blockUndo.mwundo);
         } catch (const std::exception& e) {
-            error("DisconnectBlock(): Failed to disconnect MWEB block");
+            error("DisconnectBlock(): Failed to disconnect MWEB block: %s", e.what());
             return DISCONNECT_FAILED;
         }
     }
@@ -2037,7 +2123,7 @@ static unsigned int GetBlockScriptFlags(const CBlockIndex* pindex, const Consens
     AssertLockHeld(cs_main);
 
     unsigned int flags = SCRIPT_VERIFY_NONE;
-
+    
     // Start enforcing P2SH (BIP16)
     if (pindex->nHeight >= consensusparams.BIP16Height) {
         flags |= SCRIPT_VERIFY_P2SH;
@@ -2177,7 +2263,7 @@ bool CChainState::ConnectBlock(const CBlock& block, BlockValidationState& state,
     // Now that the whole chain is irreversibly beyond that time it is applied to all blocks except the
     // two in the chain that violate it. This prevents exploiting the issue against nodes during their
     // initial block download.
-
+    
     bool fEnforceBIP30 = true;
     //bool fEnforceBIP30 = !((pindex->nHeight==91842 && pindex->GetBlockHash() == uint256S("0x00000000000a4d0a398161ffc163c503763b1f4360639393e0e4c8e300e0caec")) ||
     //                       (pindex->nHeight==91880 && pindex->GetBlockHash() == uint256S("0x00000000000743f190a18c5577a3c2d2a1f610ae9601ac046a38084ccb7cd721")));
@@ -2271,13 +2357,21 @@ bool CChainState::ConnectBlock(const CBlock& block, BlockValidationState& state,
 
     CBlockUndo blockundo;
 
-    // Precomputed transaction data pointers must not be invalidated
-    // until after `control` has run the script checks (potentially
-    // in multiple threads). Preallocate the vector size so a new allocation
-    // doesn't invalidate pointers into the vector, and keep txsdata in scope
-    // for as long as `control`.
-    CCheckQueueControl<CScriptCheck> control(fScriptChecks && g_parallel_script_checks ? &scriptcheckqueue : nullptr);
+    // CScriptCheck objects may hold pointers into txsdata while running in the
+    // script-check queue. txsdata must therefore outlive the CCheckQueueControl
+    // object, whose destructor waits for queued checks to finish on early returns.
+    // Declare txsdata before control so destruction happens in the safe order.
     std::vector<PrecomputedTransactionData> txsdata(block.vtx.size());
+
+    // Rincoin 840k: height-840,000 sig_fork_id activation. Applies
+    // to every non-coinbase input's sighash (coinbase transactions are
+    // never signature-checked, so index 0 is left inactive for clarity).
+    const bool fSigForkIdActive = pindex->nHeight >= chainparams.GetConsensus().nS6bHeight;
+    for (unsigned int i = 1; i < block.vtx.size(); i++) {
+        txsdata[i].SetSigForkId(chainparams.GetConsensus().sigForkId, fSigForkIdActive);
+    }
+
+    CCheckQueueControl<CScriptCheck> control(fScriptChecks && g_parallel_script_checks ? &scriptcheckqueue : nullptr);
 
     std::vector<int> prevheights;
     CAmount nFees = 0;
@@ -2358,6 +2452,18 @@ bool CChainState::ConnectBlock(const CBlock& block, BlockValidationState& state,
     if (block.vtx[0]->GetValueOut() > blockReward) {
         LogPrintf("ERROR: ConnectBlock(): coinbase pays too much (actual=%d vs limit=%d)\n", block.vtx[0]->GetValueOut(), blockReward);
         return state.Invalid(BlockValidationResult::BLOCK_CONSENSUS, "bad-cb-amount");
+    }
+
+    // Rincoin 840k: the transition block itself must claim exactly the maximum
+    // subsidy plus all fees. Software still applying the historical halving
+    // permits a lower maximum at this height, so it rejects this block and
+    // everything built on it; the two rule sets cannot share a continuation.
+    // Every other height keeps the plain upper bound above (underclaiming stays
+    // valid). Integer base units throughout; nFees is the consensus fee total
+    // accumulated above.
+    if (pindex->nHeight == chainparams.GetConsensus().nS6bHeight && block.vtx[0]->GetValueOut() != blockReward) {
+        LogPrintf("ERROR: ConnectBlock(): transition block must claim exactly subsidy plus fees (actual=%d vs required=%d)\n", block.vtx[0]->GetValueOut(), blockReward);
+        return state.Invalid(BlockValidationResult::BLOCK_CONSENSUS, "bad-cb-amount-transition");
     }
 
     if (!control.Wait()) {
@@ -2717,6 +2823,11 @@ bool CChainState::DisconnectTip(BlockValidationState& state, const CChainParams&
     m_chain.SetTip(pindexDelete->pprev);
 
     UpdateTip(m_mempool, pindexDelete->pprev, chainparams);
+    // Rincoin 840k: the next block just moved back below the transition height; the
+    // mempool is re-checked once it is consistent again (UpdateMempoolForReorg).
+    if (pindexDelete->nHeight + 1 == chainparams.GetConsensus().nS6bHeight) {
+        g_sigfork_boundary_touched = true;
+    }
     // Let wallets know transactions went from 1-confirmed to
     // 0-confirmed or conflicted:
     GetMainSignals().BlockDisconnected(pblock, pindexDelete);
@@ -2802,8 +2913,14 @@ bool CChainState::ConnectTip(BlockValidationState& state, const CChainParams& ch
         bool rv = ConnectBlock(blockConnecting, state, pindexNew, view, chainparams);
         GetMainSignals().BlockChecked(blockConnecting, state);
         if (!rv) {
-            if (state.IsInvalid())
+            if (state.IsInvalid()) {
                 InvalidBlockFound(pindexNew, state);
+                if (state.GetResult() == BlockValidationResult::BLOCK_MUTATED) {
+                    // The same block hash may be valid with different
+                    // non-committed data, so do not retain these bytes.
+                    EraseBlockData(pindexNew, /*preserve_tx_metadata=*/true);
+                }
+            }
             return error("%s: ConnectBlock %s failed, %s", __func__, pindexNew->GetBlockHash().ToString(), state.ToString());
         }
         nTime3 = GetTimeMicros(); nTimeConnectTotal += nTime3 - nTime2;
@@ -2821,25 +2938,31 @@ bool CChainState::ConnectTip(BlockValidationState& state, const CChainParams& ch
     LogPrint(BCLog::BENCH, "  - Writing chainstate: %.2fms [%.2fs (%.2fms/blk)]\n", (nTime5 - nTime4) * MILLI, nTimeChainState * MICRO, nTimeChainState * MILLI / nBlocksTotal);
     // Remove conflicting transactions from the mempool.;
     m_mempool.removeForBlock(blockConnecting, pindexNew->nHeight, &disconnectpool);
-    // Rincoin RIN3 fork (RIP-0009): the next block is at nRinHashForkHeight,
-    // from which a transaction without the nVersion marker cannot be mined
-    // (ContextualCheckBlock()). Remove those still in the mempool, with their
-    // descendants. This must follow removeForBlock(): a transaction this block
-    // confirmed has left the mempool by then, so its in-mempool children that
-    // carry the marker are kept. PreChecks() refuses such transactions once
-    // the tip is at this height or above, so connecting this height is the
-    // only transition that can carry them to such a tip. This runs each time
-    // this height is connected, including after a reorg or invalidateblock.
-    if (pindexNew->nHeight + 1 == chainparams.GetConsensus().nRinHashForkHeight) {
-        m_mempool.removeForRIN3Fork();
-    }
     // Update m_chain & related variables.
     m_chain.SetTip(pindexNew);
     UpdateTip(m_mempool, pindexNew, chainparams);
+    // Rincoin 840k: the next block is the first one at the transition height. Outside
+    // a reorganization the mempool is consistent here; during one the check is
+    // deferred to UpdateMempoolForReorg().
+    if (pindexNew->nHeight + 1 == chainparams.GetConsensus().nS6bHeight) {
+        if (disconnectpool.queuedTx.empty()) {
+            RemoveForSigForkBoundary(m_mempool, *this, chainparams);
+        } else {
+            g_sigfork_boundary_touched = true;
+        }
+    }
 
     int64_t nTime6 = GetTimeMicros(); nTimePostConnect += nTime6 - nTime5; nTimeTotal += nTime6 - nTime1;
     LogPrint(BCLog::BENCH, "  - Connect postprocess: %.2fms [%.2fs (%.2fms/blk)]\n", (nTime6 - nTime5) * MILLI, nTimePostConnect * MICRO, nTimePostConnect * MILLI / nBlocksTotal);
     LogPrint(BCLog::BENCH, "- Connect block: %.2fms [%.2fs (%.2fms/blk)]\n", (nTime6 - nTime1) * MILLI, nTimeTotal * MICRO, nTimeTotal * MILLI / nBlocksTotal);
+
+    // The MWEB body is not committed by the block hash and is only fully
+    // checked while connecting it to the MWEB UTXO set. AcceptBlock therefore
+    // defers this signal for MWEB blocks until the exact body has connected.
+    // Signal before moving pthisBlock into the connection trace.
+    if (!IsInitialBlockDownload() && !blockConnecting.mweb_block.IsNull()) {
+        GetMainSignals().NewPoWValidBlock(pindexNew, pthisBlock);
+    }
 
     connectTrace.BlockConnected(pindexNew, std::move(pthisBlock));
     return true;
@@ -3454,6 +3577,7 @@ void CChainState::ReceivedBlockTransactions(const CBlock& block, CBlockIndex* pi
     pindexNew->nFile = pos.nFile;
     pindexNew->nDataPos = pos.nPos;
     pindexNew->nUndoPos = 0;
+    pindexNew->nStatus &= ~BLOCK_DISCARDED_MUTATED_DATA;
     pindexNew->nStatus |= BLOCK_HAVE_DATA;
     if (IsWitnessEnabled(pindexNew->pprev, consensusParams)) {
         pindexNew->nStatus |= BLOCK_OPT_WITNESS;
@@ -3705,6 +3829,7 @@ std::vector<unsigned char> GenerateCoinbaseCommitment(CBlock& block, const CBloc
             block.vtx[0] = MakeTransactionRef(std::move(tx));
         }
     }
+
     UpdateUncommittedBlockStructures(block, pindexPrev, consensusParams);
     return commitment;
 }
@@ -3908,23 +4033,6 @@ static bool ContextualCheckBlock(const CBlock& block, BlockValidationState& stat
 
     if (!MWEB::Node::ContextualCheckBlock(block, consensusParams, pindexPrev, state)) {
         return false;
-    }
-
-    // Rincoin RIN3 fork: enforce RIN_FORK_TX_VERSION on user transactions.
-    // Exemptions: coinbase (miner reward), HogEx (MWEB integration tx),
-    // and MWEBOnly (MWEB-to-MWEB tx) — all are system-generated, not
-    // replay-attack targets.
-    if (nHeight >= consensusParams.nRinHashForkHeight) {
-        for (const auto& tx : block.vtx) {
-            if (tx->IsCoinBase()) continue;
-            if (tx->IsHogEx()) continue;
-            if (tx->IsMWEBOnly()) continue;
-            if (tx->nVersion != CTransaction::RIN_FORK_TX_VERSION) {
-                return state.Invalid(BlockValidationResult::BLOCK_CONSENSUS,
-                                     "bad-tx-rinhash-version",
-                                     "tx nVersion does not match required RinHash fork version");
-            }
-        }
     }
 
     return true;
@@ -4337,7 +4445,9 @@ bool CChainState::AcceptBlock(const std::shared_ptr<const CBlock>& pblock, Block
     // and unrequested blocks.
     if (fAlreadyHave) return true;
     if (!fRequested) {  // If we didn't ask for it:
-        if (pindex->nTx != 0) return true;    // This is a previously-processed block that was pruned
+        if (pindex->nTx != 0 && !(pindex->nStatus & BLOCK_DISCARDED_MUTATED_DATA)) {
+            return true; // This is a previously-processed block that was pruned
+        }
         if (!fHasMoreOrSameWork) return true; // Don't process less-work chains
         if (fTooFarAhead) return true;        // Block height is too high
 
@@ -4358,8 +4468,10 @@ bool CChainState::AcceptBlock(const std::shared_ptr<const CBlock>& pblock, Block
     }
 
     // Header is valid/has work, merkle tree and segwit merkle tree are good...RELAY NOW
-    // (but if it does not build on our best tip, let the SendMessages loop relay it)
-    if (!IsInitialBlockDownload() && m_chain.Tip() == pindex->pprev)
+    // (but if it does not build on our best tip, let the SendMessages loop relay it).
+    // MWEB blocks are deferred to ConnectTip because their bodies are not
+    // committed by the block hash and require UTXO-dependent validation.
+    if (!IsInitialBlockDownload() && m_chain.Tip() == pindex->pprev && block.mweb_block.IsNull())
         GetMainSignals().NewPoWValidBlock(pindex, pblock);
 
     // Write block to history file
@@ -4385,6 +4497,7 @@ bool CChainState::AcceptBlock(const std::shared_ptr<const CBlock>& pblock, Block
 bool ChainstateManager::ProcessNewBlock(const CChainParams& chainparams, const std::shared_ptr<const CBlock> pblock, bool fForceProcessing, bool* fNewBlock)
 {
     AssertLockNotHeld(cs_main);
+    LOCK(g_process_new_block_mutex);
 
     {
         CBlockIndex *pindex = nullptr;
@@ -4927,6 +5040,16 @@ bool CChainState::RollforwardBlock(const CBlockIndex* pindex, CCoinsViewCache& i
         // Pass check = true as every addition may be an overwrite.
         AddCoins(inputs, *tx, pindex->nHeight, true);
     }
+
+    if (!block.mweb_block.IsNull()) {
+        // ReplayBlocks recovers after undo data was already written, so the
+        // MWEB undo produced here is only needed transiently while applying state.
+        CBlockUndo blockundo;
+        BlockValidationState state;
+        if (!MWEB::Node::ConnectBlock(block, params.GetConsensus(), pindex->pprev, blockundo, *inputs.GetMWEBCacheView(), state)) {
+            return error("ReplayBlock(): MWEB ConnectBlock failed at %d, hash=%s (%s)", pindex->nHeight, pindex->GetBlockHash().ToString(), state.ToString());
+        }
+    }
     return true;
 }
 
@@ -4961,6 +5084,10 @@ bool CChainState::ReplayBlocks(const CChainParams& params)
         pindexFork = LastCommonAncestor(pindexOld, pindexNew);
         assert(pindexFork != nullptr);
     }
+
+    // DB_BEST_BLOCK is erased while DB_HEAD_BLOCKS marks an interrupted flush, so
+    // initialize the MWEB replay cache from the old head tracked in DB_HEAD_BLOCKS.
+    cache.GetMWEBCacheView()->SetBestHeader(pindexOld ? pindexOld->mweb_header : nullptr);
 
     // Rollback along the old branch.
     while (pindexOld != pindexFork) {
@@ -4997,24 +5124,31 @@ bool CChainState::ReplayBlocks(const CChainParams& params)
     return true;
 }
 
-//! Helper for CChainState::RewindBlockIndex
-void CChainState::EraseBlockData(CBlockIndex* index)
+//! Discard stored block data, optionally retaining validated transaction metadata.
+void CChainState::EraseBlockData(CBlockIndex* index, bool preserve_tx_metadata)
 {
     AssertLockHeld(cs_main);
     assert(!m_chain.Contains(index)); // Make sure this block isn't active
 
-    // Reduce validity
-    index->nStatus = std::min<unsigned int>(index->nStatus & BLOCK_VALID_MASK, BLOCK_VALID_TREE) | (index->nStatus & ~BLOCK_VALID_MASK);
+    if (preserve_tx_metadata) {
+        // Keep descendants linked without walking the entire block index. The
+        // block passed transaction validation; only its mutable serialization
+        // needs to be replaced.
+        index->nStatus |= BLOCK_DISCARDED_MUTATED_DATA;
+    } else {
+        // Reduce validity.
+        index->nStatus = std::min<unsigned int>(index->nStatus & BLOCK_VALID_MASK, BLOCK_VALID_TREE) | (index->nStatus & ~BLOCK_VALID_MASK);
+        index->nStatus &= ~BLOCK_DISCARDED_MUTATED_DATA;
+        index->nTx = 0;
+        index->nChainTx = 0;
+        index->nSequenceId = 0;
+    }
     // Remove have-data flags.
     index->nStatus &= ~(BLOCK_HAVE_DATA | BLOCK_HAVE_UNDO);
     // Remove storage location.
     index->nFile = 0;
     index->nDataPos = 0;
     index->nUndoPos = 0;
-    // Remove various other things
-    index->nTx = 0;
-    index->nChainTx = 0;
-    index->nSequenceId = 0;
     // Make sure it gets written.
     setDirtyBlockIndex.insert(index);
     // Update indexes
@@ -5395,12 +5529,19 @@ void CChainState::CheckBlockIndex(const Consensus::Params& consensusParams)
         // VALID_TRANSACTIONS is equivalent to nTx > 0 for all nodes (whether or not pruning has occurred).
         // HAVE_DATA is only equivalent to nTx > 0 (or VALID_TRANSACTIONS) if no pruning has occurred.
         if (!fHavePruned) {
-            // If we've never pruned, then HAVE_DATA should be equivalent to nTx > 0
-            assert(!(pindex->nStatus & BLOCK_HAVE_DATA) == (pindex->nTx == 0));
-            assert(pindexFirstMissing == pindexFirstNeverProcessed);
+            // If we've never pruned, transaction metadata implies either
+            // available data or an explicitly discarded mutated serialization.
+            assert(((pindex->nStatus & BLOCK_HAVE_DATA) != 0 ||
+                    (pindex->nStatus & BLOCK_DISCARDED_MUTATED_DATA) != 0) == (pindex->nTx > 0));
+            assert(pindexFirstMissing == pindexFirstNeverProcessed ||
+                   (pindexFirstMissing && (pindexFirstMissing->nStatus & BLOCK_DISCARDED_MUTATED_DATA)));
         } else {
             // If we have pruned, then we can only say that HAVE_DATA implies nTx > 0
             if (pindex->nStatus & BLOCK_HAVE_DATA) assert(pindex->nTx > 0);
+        }
+        if (pindex->nStatus & BLOCK_DISCARDED_MUTATED_DATA) {
+            assert(!(pindex->nStatus & BLOCK_HAVE_DATA));
+            assert(pindex->nTx > 0);
         }
         if (pindex->nStatus & BLOCK_HAVE_UNDO) assert(pindex->nStatus & BLOCK_HAVE_DATA);
         assert(((pindex->nStatus & BLOCK_VALID_MASK) >= BLOCK_VALID_TRANSACTIONS) == (pindex->nTx > 0)); // This is pruning-independent.
@@ -5453,7 +5594,7 @@ void CChainState::CheckBlockIndex(const Consensus::Params& consensusParams)
         if (pindexFirstMissing == nullptr) assert(!foundInUnlinked); // We aren't missing data for any parent -- cannot be in m_blocks_unlinked.
         if (pindex->pprev && (pindex->nStatus & BLOCK_HAVE_DATA) && pindexFirstNeverProcessed == nullptr && pindexFirstMissing != nullptr) {
             // We HAVE_DATA for this block, have received data for all parents at some point, but we're currently missing data for some parent.
-            assert(fHavePruned); // We must have pruned.
+            assert(fHavePruned || (pindexFirstMissing->nStatus & BLOCK_DISCARDED_MUTATED_DATA));
             // This block may have entered m_blocks_unlinked if:
             //  - it has a descendant that at some point had more work than the
             //    tip, and

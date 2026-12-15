@@ -41,7 +41,7 @@ Anyone contributing code, documentation, testing, review, research, infrastructu
 
 ## Decision making
 
-For ordinary changes, maintainers determine whether a pull request has received sufficient review and testing to be merged.
+For ordinary changes, maintainers determine whether a pull request has received sufficient review and testing to be merged. The branches that changes target are described in [BRANCHES.md](BRANCHES.md).
 
 For larger or controversial changes, maintainers seek broader technical discussion and rough consensus among active contributors before proceeding.
 
@@ -61,7 +61,7 @@ A change to consensus rules is a proposal to the network. It requires a higher s
 
 Merging or releasing code does not establish consensus. Miners, node operators, exchanges and users decide which rules they run; the software released here follows the rules the network has adopted.
 
-The consensus rules of the chain from block 840,000 are specified, together with the review and testing behind them, in [rincoin-community/consensus-840k](https://github.com/rincoin-community/consensus-840k). Rincoin Community Core 1.2.0 implements that specification.
+The consensus rules of the chain from block 840,000 are specified, together with the review and testing behind them, in [rincoin-community/consensus-840k](https://github.com/rincoin-community/consensus-840k). Rincoin Community Core, developed in this repository, implements that specification.
 
 ## Security exceptions
 

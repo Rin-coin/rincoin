@@ -5,8 +5,9 @@
 
 #include <wallet/wallet.h>
 
+#include <chainparams.h>
 #include <chain.h>
-#include <chainparams.h>    // RIP-0011: Params(), Consensus::BIP9Deployment
+#include <chainparams.h>
 #include <consensus/consensus.h>
 #include <consensus/validation.h>
 #include <fs.h>
@@ -21,7 +22,6 @@
 #include <primitives/transaction.h>
 #include <script/descriptor.h>
 #include <script/script.h>
-#include <script/standard.h>  // RIP-0011: Solver(), TxoutType
 #include <script/signingprovider.h>
 #include <txmempool.h>
 #include <util/bip32.h>
@@ -59,6 +59,12 @@ static const size_t OUTPUT_GROUP_MAX_ENTRIES = 10;
 static RecursiveMutex cs_wallets;
 static std::vector<std::shared_ptr<CWallet>> vpwallets GUARDED_BY(cs_wallets);
 static std::list<LoadWalletFn> g_load_wallet_fns GUARDED_BY(cs_wallets);
+
+static bool IsFrozenMWEBOutput(const CWallet& wallet, const mw::Hash& output_id)
+{
+    const auto& frozen_outputs = Params().GetConsensus().frozen_mweb_output_ids;
+    return std::find(frozen_outputs.begin(), frozen_outputs.end(), uint256(output_id.vec())) != frozen_outputs.end();
+}
 
 bool AddWalletSetting(interfaces::Chain& chain, const std::string& wallet_name)
 {
@@ -699,7 +705,7 @@ bool CWallet::EncryptWallet(const SecureString& strWalletPassphrase)
 
         // MWEB: No need to replace HD seed, which would complicate MWEB key management.
         // So for now, we don't generate a new seed.
-        //
+        // 
         // If we are using descriptors, make new descriptors with a new seed
         //if (IsWalletFlagSet(WALLET_FLAG_DESCRIPTORS) && !IsWalletFlagSet(WALLET_FLAG_BLANK_WALLET)) {
         //    SetupDescriptorScriptPubKeyMans();
@@ -1312,12 +1318,8 @@ void CWallet::transactionRemovedFromMempool(const CTransactionRef& tx, MemPoolRe
     }
 
     // Handle transactions that were removed from the mempool because they
-    // conflict with transactions in a newly connected block (CONFLICT), and
-    // those removed when the block before the RIN3 fork height was connected
-    // because they lack the nVersion marker (RIN3_FORK; RIP-0009,
-    // CTxMemPool::removeForRIN3Fork()). Such a transaction can be mined only
-    // in a block below nRinHashForkHeight, that is, only after a reorg below it.
-    if (reason == MemPoolRemovalReason::CONFLICT || reason == MemPoolRemovalReason::RIN3_FORK) {
+    // conflict with transactions in a newly connected block.
+    if (reason == MemPoolRemovalReason::CONFLICT) {
         // Call SyncNotifications, so external -walletnotify notifications will
         // be triggered for these transactions. Set Status::UNCONFIRMED instead
         // of Status::CONFLICTED for a few reasons:
@@ -1327,21 +1329,16 @@ void CWallet::transactionRemovedFromMempool(const CTransactionRef& tx, MemPoolRe
         //    compatibility reasons it may not be not safe to store conflicted
         //    wallet transactions with a null block hash. See
         //    https://github.com/bitcoin/bitcoin/pull/18600#discussion_r420195993.
-        //    A RIN3_FORK removal has no conflicting block at all.
         // 2. For most of these transactions, the wallet's internal conflict
         //    detection in the blockConnected handler will subsequently call
         //    MarkConflicted and update them with CONFLICTED status anyway. This
         //    applies to any wallet transaction that has inputs spent in the
         //    block, or that has ancestors in the wallet with inputs spent by
-        //    the block. It does not apply to RIN3_FORK removals: the block does
-        //    not spend their inputs. They stay UNCONFIRMED, and their inputs
-        //    stay spent (IsSpent()), until they are abandoned, until a
-        //    transaction spending one of the same inputs is confirmed, or until
-        //    a reorg confirms them in a block below the fork height.
+        //    the block.
         // 3. Longstanding behavior since the sync implementation in
         //    https://github.com/bitcoin/bitcoin/pull/9371 and the prior sync
         //    implementation before that was to mark these transactions
-        //    unconfirmed rather than conflicted. RIN3_FORK removals follow it.
+        //    unconfirmed rather than conflicted.
         //
         // Nothing described above should be seen as an unchangeable requirement
         // when improving this code in the future. The wallet's heuristics for
@@ -1679,7 +1676,7 @@ CAmount CWallet::GetDebit(const CTransaction& tx, const boost::optional<MWEB::Wa
         if (!MoneyRange(nDebit))
             throw std::runtime_error(std::string(__func__) + ": value out of range");
     }
-
+    
     return nDebit;
 }
 
@@ -1711,23 +1708,12 @@ CAmount CWallet::GetCredit(const CTransaction& tx, const boost::optional<MWEB::W
             throw std::runtime_error(std::string(__func__) + ": value out of range");
     }
 
-    bool has_my_inputs = false;
-    for (const CTxInput& txin : tx.GetInputs()) {
+    for (const PegOutCoin& pegout : tx.mweb_tx.GetPegOuts()) {
         LOCK(cs_wallet);
-        if (IsMine(txin)) {
-            has_my_inputs = true;
-            break;
-        }
-    }
-
-    if (!has_my_inputs) {
-        for (const PegOutCoin& pegout : tx.mweb_tx.GetPegOuts()) {
-            LOCK(cs_wallet);
-            if (!(IsMine(DestinationAddr(pegout.GetScriptPubKey())) & filter)) {
-                nCredit += pegout.GetAmount();
-                if (!MoneyRange(nCredit))
-                    throw std::runtime_error(std::string(__func__) + ": value out of range");
-            }
+        if (IsMine(DestinationAddr(pegout.GetScriptPubKey())) & filter) {
+            nCredit += pegout.GetAmount();
+            if (!MoneyRange(nCredit))
+                throw std::runtime_error(std::string(__func__) + ": value out of range");
         }
     }
 
@@ -1757,7 +1743,7 @@ CAmount CWallet::GetChange(const CTransaction& tx, const boost::optional<MWEB::W
             nChange += pegout.GetAmount();
             if (!MoneyRange(nChange))
                 throw std::runtime_error(std::string(__func__) + ": value out of range");
-
+        
         }
     }
 
@@ -2414,6 +2400,10 @@ CAmount CWalletTx::GetAvailableCredit(bool fUseCache, const isminefilter& filter
     CAmount nCredit = 0;
     for (const CTxOutput& output : GetOutputs())
     {
+        if (output.IsMWEB() && IsFrozenMWEBOutput(*pwallet, output.ToMWEB())) {
+            continue;
+        }
+
         if (!pwallet->IsSpent(output.GetIndex()) && (allow_used_addresses || !pwallet->IsSpentKey(output))) {
             nCredit += pwallet->GetCredit(output, filter);
             if (!MoneyRange(nCredit))
@@ -2711,6 +2701,10 @@ void CWallet::AvailableCoins(std::vector<COutputCoin>& vCoins, bool fOnlySafe, c
             if (coinControl && ((output.IsMWEB() && coinControl->fPegIn) || (!output.IsMWEB() && coinControl->fPegOut)))
                 continue;
 
+            if (output.IsMWEB() && IsFrozenMWEBOutput(*this, output.ToMWEB())) {
+                continue;
+            }
+
             // Only consider selected coins if add_inputs is false
             if (coinControl && !coinControl->m_add_inputs && !coinControl->IsSelected(output.GetIndex())) {
                 continue;
@@ -2918,7 +2912,8 @@ bool CWallet::SelectCoins(const std::vector<COutputCoin>& vAvailableCoins, const
     {
         if (idx.type() == typeid(mw::Hash)) {
             mw::Coin mweb_coin;
-            if (!GetCoin(boost::get<mw::Hash>(idx), mweb_coin) || !mweb_coin.IsMine()) {
+            const mw::Hash& output_id = boost::get<mw::Hash>(idx);
+            if (IsFrozenMWEBOutput(*this, output_id) || !GetCoin(output_id, mweb_coin) || !mweb_coin.IsMine()) {
                 return false;
             }
 
@@ -3021,16 +3016,31 @@ bool CWallet::SignTransaction(CMutableTransaction& tx) const
         coins[input.prevout] = Coin(wtx.tx->vout[input.prevout.n], wtx.m_confirm.block_height, wtx.IsCoinBase(), wtx.IsHogEx());
     }
     std::map<int, std::string> input_errors;
-    return SignTransaction(tx, coins, SIGHASH_ALL, input_errors);
+
+    // Rincoin 840k: sign using the post-fork sighash if this
+    // transaction is expected to confirm at or after nS6bHeight (the same
+    // "confirming height = current tip + 1" convention used by
+    // GetSpendHeight()/AcceptSingleTransaction() in validation.cpp). Read
+    // m_last_block_processed_height directly rather than via
+    // GetLastBlockHeight(), which asserts if the wallet hasn't processed a
+    // block yet (e.g. not yet synced) -- that's a real, if narrow, state for
+    // a wallet to be in and must not crash the process; fall back to "spend
+    // height 0" (forkid inactive) in that case, matching this branch's
+    // general "unknown context defaults to pre-fork behavior" convention.
+    const Consensus::Params& fork_params = Params().GetConsensus();
+    const int nSpendHeight = (m_last_block_processed_height >= 0 ? m_last_block_processed_height : -1) + 1;
+    const bool sig_fork_id_active = nSpendHeight >= fork_params.nS6bHeight;
+    return SignTransaction(tx, coins, SIGHASH_ALL, input_errors, &fork_params.sigForkId, sig_fork_id_active);
 }
 
-bool CWallet::SignTransaction(CMutableTransaction& tx, const std::map<COutPoint, Coin>& coins, int sighash, std::map<int, std::string>& input_errors) const
+bool CWallet::SignTransaction(CMutableTransaction& tx, const std::map<COutPoint, Coin>& coins, int sighash, std::map<int, std::string>& input_errors,
+                               const SigForkId* sig_fork_id, bool sig_fork_id_active) const
 {
     // Try to sign with all ScriptPubKeyMans
     for (ScriptPubKeyMan* spk_man : GetAllScriptPubKeyMans()) {
         // spk_man->SignTransaction will return true if the transaction is complete,
         // so we can exit early and return true if that happens
-        if (spk_man->SignTransaction(tx, coins, sighash, input_errors)) {
+        if (spk_man->SignTransaction(tx, coins, sighash, input_errors, sig_fork_id, sig_fork_id_active)) {
             return true;
         }
     }
@@ -3067,10 +3077,20 @@ TransactionError CWallet::FillPSBT(PartiallySignedTransaction& psbtx, bool& comp
         }
     }
 
+    // Rincoin 840k: same "confirming height = tip + 1" convention as
+    // CWallet::SignTransaction() above, including the same non-asserting
+    // read of m_last_block_processed_height.
+    const Consensus::Params& fork_params = Params().GetConsensus();
+    const int nSpendHeight = (m_last_block_processed_height >= 0 ? m_last_block_processed_height : -1) + 1;
+    const bool sig_fork_id_active = nSpendHeight >= fork_params.nS6bHeight;
+    if (sign && (sighash_type & SIGHASH_FORKID) && !sig_fork_id_active) {
+        return TransactionError::SIGHASH_MISMATCH;
+    }
+
     // Fill in information from ScriptPubKeyMans
     for (ScriptPubKeyMan* spk_man : GetAllScriptPubKeyMans()) {
         int n_signed_this_spkm = 0;
-        TransactionError res = spk_man->FillPSBT(psbtx, sighash_type, sign, bip32derivs, &n_signed_this_spkm);
+        TransactionError res = spk_man->FillPSBT(psbtx, sighash_type, sign, bip32derivs, &n_signed_this_spkm, &fork_params.sigForkId, sig_fork_id_active);
         if (res != TransactionError::OK) {
             return res;
         }
@@ -3128,23 +3148,6 @@ bool CWallet::FundTransaction(CMutableTransaction& tx, CAmount& nFeeRet, int& nC
         return false;
     }
 
-    // Rincoin RIN3 fork: CreateTransaction() chose the version of tx_new in
-    // wallet/txassembler.cpp, which switches to RIN_FORK_TX_VERSION once the
-    // wallet's last processed block is at nRinHashForkHeight - 1 or above.
-    // Carry it over, so that transactions funded through this path
-    // (fundrawtransaction, walletcreatefundedpsbt, send) carry the marker
-    // too. The fork height is not consulted here, so txassembler stays the
-    // only place in the wallet that decides when the version switches.
-    //
-    // Only the default version is replaced. A caller that set any other
-    // version keeps it, and setting the marker before funding relies on
-    // that. A caller that set CTransaction::CURRENT_VERSION itself cannot be
-    // told apart from one that left the default, and gets the wallet's
-    // version too.
-    if (tx.nVersion == CTransaction::CURRENT_VERSION) {
-        tx.nVersion = tx_new->nVersion;
-    }
-
     if (nChangePosInOut != -1) {
         tx.vout.insert(tx.vout.begin() + nChangePosInOut, tx_new->vout[nChangePosInOut]);
     }
@@ -3180,32 +3183,23 @@ bool CWallet::CreateTransaction(
         FeeCalculation& fee_calc_out,
         bool sign)
 {
-    // RIP-0011: refuse to create outputs paying to witness v1 (Taproot) or any
-    // later witness version while that deployment is sealed. Such outputs are
-    // anyone-can-spend at the consensus level. This is reachable from
-    // sendtoaddress, not only from the raw transaction APIs: DecodeDestination
-    // accepts genuine bech32m v1 addresses and maps them to WitnessUnknown,
-    // which GetScriptForDestination renders as OP_1 <program>.
-    //
-    // The deployment parameter is read directly rather than querying activation
-    // state: VersionBitsState requires cs_main, and cs_wallet is already held
-    // here (lock-order reversal).
-    const Consensus::Params& consensus = Params().GetConsensus();
-    if (consensus.vDeployments[Consensus::DEPLOYMENT_TAPROOT].nStartTime
-            == Consensus::BIP9Deployment::NEVER_ACTIVE) {
+    // Refuse to pay to witness version 1 (Taproot) or a later witness version while
+    // the chain does not enforce Taproot yet: until the deployment is active such an
+    // output is anyone-can-spend at the consensus level, and the address decoder
+    // accepts genuine bech32m addresses, so this is reachable from sendtoaddress and
+    // not only from the raw transaction APIs. Once Taproot is active the upstream
+    // behavior applies again.
+    if (!chain().isTaprootActive()) {
         for (const CRecipient& recipient : vecSend) {
-            // StealthAddress recipients carry no script: GetScript() asserts on
-            // !IsMWEB(). Script-bearing MWEB constructs are classified by
-            // Solver() as WITNESS_MWEB_PEGIN / _HOGADDR before the
-            // WITNESS_UNKNOWN fallback.
+            // MWEB recipients carry no script.
             if (recipient.IsMWEB()) continue;
 
             std::vector<std::vector<unsigned char>> solutions;
             const TxoutType type = Solver(recipient.receiver.GetScript(), solutions);
             if (type == TxoutType::WITNESS_V1_TAPROOT || type == TxoutType::WITNESS_UNKNOWN) {
-                error = _("Cannot create an output paying to witness version 1 or "
-                          "later: this deployment is never activated on this "
-                          "network and such outputs are anyone-can-spend.");
+                error = _("Cannot create an output paying to witness version 1 or later: "
+                          "Taproot is not active on this chain yet, so such an output "
+                          "could be spent by anyone.");
                 return false;
             }
         }

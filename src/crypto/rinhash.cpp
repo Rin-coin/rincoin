@@ -9,9 +9,16 @@
 #include "crypto/argon2/include/argon2.h"
 #include <span.h> // MakeUCharSpan を使うなら必要
 #include <stdexcept>
+#include <string>
 
 uint256 RinHash(const CBlockHeader& block)
 {
+    // Fixed RinHash Argon2d parameters.
+    static const std::string kSalt = "RinCoinSalt";
+    constexpr uint32_t kTCost = 2;
+    constexpr uint32_t kMCost = 64;
+    constexpr uint32_t kLanes = 1;
+
     CDataStream ss(SER_GETHASH, PROTOCOL_VERSION);
     ss << block;
     std::vector<unsigned char> input(ss.begin(), ss.end());
@@ -22,18 +29,17 @@ uint256 RinHash(const CBlockHeader& block)
     blake3_hasher_update(&blake_hasher, input.data(), input.size());
     blake3_hasher_finalize(&blake_hasher, blake3_out, 32);
 
-    const char* salt_str = "RinCoinSalt";
     uint8_t argon2_out[32];
     argon2_context context = {};
     context.out = argon2_out;
     context.outlen = 32;
     context.pwd = blake3_out;
     context.pwdlen = 32;
-    context.salt = (uint8_t*)salt_str;
-    context.saltlen = strlen(salt_str);
-    context.t_cost = 2;
-    context.m_cost = 64;
-    context.lanes = 1;
+    context.salt = (uint8_t*)kSalt.data();
+    context.saltlen = kSalt.size();
+    context.t_cost = kTCost;
+    context.m_cost = kMCost;
+    context.lanes = kLanes;
     context.threads = 1;
     context.version = ARGON2_VERSION_13;
     context.allocate_cbk = nullptr;

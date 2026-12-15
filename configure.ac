@@ -1,19 +1,21 @@
 AC_PREREQ([2.69])
-# RIP-0001 version mapping:
-#   _CLIENT_VERSION_MAJOR    = GENERATION (current: 1, ~400yr PoR epoch)
-#   _CLIENT_VERSION_MINOR    = MAJOR      (protocol upgrade)
-#   _CLIENT_VERSION_REVISION = MINOR      (maintenance/bugfix)
-#   _CLIENT_VERSION_BUILD    = PATCH      (always 0 in Core)
+dnl Rincoin Community Core 1.2.0 development line (height-840,000 transition).
+dnl _CLIENT_VERSION_IS_RELEASE stays false until a release candidate is cut: a
+dnl pre-release build prints the usual "pre-release test build" warning, reports
+dnl its commit in the version string (v1.2.0.0-<commit>), adds the development
+dnl label from src/clientversion.cpp to its user agent, and refuses to run on
+dnl mainnet without RINCOIN_TESTING_ALLOW_MAINNET=1 (see src/init.cpp). A release
+dnl candidate sets _CLIENT_VERSION_RC and flips _CLIENT_VERSION_IS_RELEASE to true.
 define(_CLIENT_VERSION_MAJOR, 1)
-define(_CLIENT_VERSION_MINOR, 1)       # was 0 (MAJOR bump: v1.0.x -> v1.1)
-define(_CLIENT_VERSION_REVISION, 0)    # was 6 (MINOR reset on MAJOR bump)
+define(_CLIENT_VERSION_MINOR, 2)
+define(_CLIENT_VERSION_REVISION, 0)
 define(_CLIENT_VERSION_BUILD, 0)
 define(_CLIENT_VERSION_RC, 0)
 define(_CLIENT_VERSION_IS_RELEASE, true)
 define(_COPYRIGHT_YEAR, 2026)
 define(_COPYRIGHT_HOLDERS,[The %s developers])
-define(_COPYRIGHT_HOLDERS_SUBSTITUTION,[[Rincoin Core]])
-AC_INIT([Rincoin Core],m4_join([.], _CLIENT_VERSION_MAJOR, _CLIENT_VERSION_MINOR, _CLIENT_VERSION_REVISION, m4_if(_CLIENT_VERSION_BUILD, [0], [], _CLIENT_VERSION_BUILD))m4_if(_CLIENT_VERSION_RC, [0], [], [rc]_CLIENT_VERSION_RC),[https://github.com/Rin-coin/rincoin/issues],[rincoin],[https://www.rincoin.org/])
+define(_COPYRIGHT_HOLDERS_SUBSTITUTION,[[Rincoin Community Core]])
+AC_INIT([Rincoin Community Core],m4_join([.], _CLIENT_VERSION_MAJOR, _CLIENT_VERSION_MINOR, _CLIENT_VERSION_REVISION, m4_if(_CLIENT_VERSION_BUILD, [0], [], _CLIENT_VERSION_BUILD))m4_if(_CLIENT_VERSION_RC, [0], [], [rc]_CLIENT_VERSION_RC),[https://github.com/rincoin-community/rincoin-core/issues],[rincoin],[https://www.rincoin.tech/])
 AC_CONFIG_SRCDIR([src/validation.cpp])
 AC_CONFIG_HEADERS([src/config/bitcoin-config.h])
 AC_CONFIG_AUX_DIR([build-aux])
@@ -112,7 +114,7 @@ AC_PATH_TOOL(STRIP, strip)
 AC_PATH_TOOL(GCOV, gcov)
 AC_PATH_TOOL(LLVM_COV, llvm-cov)
 AC_PATH_PROG(LCOV, lcov)
-dnl Python 3.5 is specified in .python-version and should be used if available, see doc/dependencies.md
+dnl The minimum supported Python version is documented in doc/dependencies.md
 AC_PATH_PROGS([PYTHON], [python3.5 python3.6 python3.7 python3.8 python3 python])
 AC_PATH_PROG(GENHTML, genhtml)
 AC_PATH_PROG([GIT], [git])

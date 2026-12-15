@@ -6,8 +6,14 @@
 #ifndef BITCOIN_CONSENSUS_PARAMS_H
 #define BITCOIN_CONSENSUS_PARAMS_H
 
+#include <amount.h>
+#include <consensus/sigforkid.h>
 #include <uint256.h>
+#include <cstdint>
 #include <limits>
+#include <string>
+#include <utility>
+#include <vector>
 
 namespace Consensus {
 
@@ -94,6 +100,18 @@ struct Params {
     /** By default assume that the signatures in ancestors of this block are valid */
     uint256 defaultAssumeValid;
 
+    /** Optional one-block grandfather for the known MWEB input-metadata exploit. */
+    uint256 mweb_input_metadata_grandfather_blockhash;
+
+    /** MWEB kernels signaling pegouts must contain at least one pegout at and after this height. */
+    int mweb_pegout_feature_activation_height{0};
+
+    /** MWEB kernels signaling extra data must contain non-empty extra data at and after this height. */
+    int mweb_extradata_feature_activation_height{0};
+
+    /** Frozen MWEB output IDs that may not be spent. */
+    std::vector<uint256> frozen_mweb_output_ids;
+
     /**
      * If true, witness commitments contain a payload equal to a Bitcoin Script solution
      * to the signet challenge. See BIP325.
@@ -101,10 +119,64 @@ struct Params {
     bool signet_blocks{false};
     std::vector<uint8_t> signet_challenge;
     int DGWHeight;
-    /** Block height at which RIN3 nVersion replay protection becomes mandatory.
-     *  Default = INT_MAX (effectively disabled) until explicitly set in chainparams. */
-    int nRinHashForkHeight{std::numeric_limits<int>::max()};
+
+    /**
+     * Peer-protocol-version floor schedule: a height-sorted list of
+     * {activation_height, min_version} pairs. From each activation_height
+     * onward, peers advertising a protocol version below the associated
+     * min_version are disconnected during the version handshake. This lets the
+     * floor be raised at successive heights as the protocol is bumped over time.
+     * An empty schedule disables the floor. This is a networking policy and does
+     * not affect block validity.
+     */
+    std::vector<std::pair<int, int>> vMinPeerProtoVersionFloors;
+
+    /**
+     * Height-840,000 transition (S6/b). From nS6bHeight onward:
+     *  - GetBlockSubsidy() follows vS6bSubsidyPhases instead of the historical
+     *    halving rule (src/validation.cpp);
+     *  - the block at exactly nS6bHeight must claim the full subsidy plus all
+     *    fees, no more and no less (ConnectBlock() in src/validation.cpp);
+     *  - every ECDSA signature (pre-SegWit and SegWit v0) must set SIGHASH_FORKID and
+     *    is hashed with the BIP143 algorithm with sigForkId in the hash type
+     *    (src/script/interpreter.cpp, src/consensus/sigforkid.h).
+     * Everything below nS6bHeight validates exactly as before. A network
+     * without the transition keeps the default (never).
+     *
+     * The mainnet height is 4 halving intervals (840,000). Test networks use the
+     * same multiples of their own interval; see SetS6bSchedule() in
+     * src/chainparams.cpp and doc/rincoin-parameters.md.
+     */
+    int nS6bHeight{std::numeric_limits<int>::max()};
+
+    /** Fork ID of the replay-protected signature hash that applies from nS6bHeight. */
+    SigForkId sigForkId{SIG_FORK_ID_840K};
+
+    /**
+     * One entry of the S6/b subsidy table: from nStartHeight (inclusive) until
+     * the next entry's nStartHeight (exclusive; forever for the last entry) the
+     * maximum block subsidy is nSubsidy. Entries are sorted ascending, the first
+     * one starts at nS6bHeight and the last one has nSubsidy == 0 (the terminal
+     * height derived from the issuance ceiling).
+     */
+    struct S6bSubsidyPhase {
+        int nStartHeight;
+        CAmount nSubsidy;
+    };
+    std::vector<S6bSubsidyPhase> vS6bSubsidyPhases;
+
+    /** Protocol-version floor in effect at nHeight (0 if none). Entries must be
+     *  sorted ascending by activation height. */
+    int MinPeerProtoVersionFloorAt(int nHeight) const
+    {
+        int floor = 0;
+        for (const auto& entry : vMinPeerProtoVersionFloors) {
+            if (nHeight >= entry.first) floor = entry.second; else break;
+        }
+        return floor;
+    }
 };
+
 } // namespace Consensus
 
 #endif // BITCOIN_CONSENSUS_PARAMS_H

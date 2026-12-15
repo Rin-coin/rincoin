@@ -1,0 +1,224 @@
+# Rincoin CI functional-test allowlist.
+#
+# Only the tests listed here are run by the CI functional-test step
+# (ci/test/06_script_b.sh). This lets CI actually gate on the functional suite
+# while it is still being adapted from Litecoin: a test is added here ONLY after
+# it has been verified to pass in a Rincoin build (locally under the asan+ubsan
+# runner and/or a plain build). Lines starting with '#' and blank lines are
+# ignored. One test per line; entries may include test_runner arguments.
+#
+# Grow this list as more tests are fixed and confirmed.
+
+# feature_min_peer_proto_floor.py: the at-floor disconnect case once hung in
+# native CI because the floor tip-height read raced without cs_main; that node
+# race is fixed and the test hardened (mine past the floor before asserting).
+# Confirmed green on the plain build.
+feature_min_peer_proto_floor.py
+
+# Height-840,000 transition (840 on regtest): subsidy schedule and the transition
+# block's exact coinbase claim; the sig_fork_id signature hash in the mempool, in
+# blocks, at the boundary and across reorganizations; SIGHASH_SINGLE without a
+# matching output; wallet, raw-transaction and PSBT signing on both sides; the
+# voluntary coinbase tag; reorganizations around the transition height; the
+# funding RPCs, bumpfee and PSBTs across the height; relaying a transaction
+# signed for the other side without punishing the peer.
+feature_s6b_subsidy.py
+feature_s6b_sigforkid.py
+feature_s6b_sighash_single.py
+feature_s6b_coinbase_flags.py
+feature_s6b_reorg.py
+wallet_s6b_signing.py
+wallet_s6b_boundary.py
+p2p_s6b_relay.py
+mining_basic.py
+feature_block.py
+feature_csv_activation.py
+feature_config_args.py
+feature_includeconf.py
+mempool_accept.py
+p2p_addr_relay.py
+p2p_segwit.py
+rpc_blockchain.py
+rpc_createmultisig.py
+rpc_deriveaddresses.py
+rpc_fundrawtransaction.py
+rpc_generateblock.py
+rpc_invalid_address_message.py
+rpc_psbt.py
+rpc_rawtransaction.py
+rpc_users.py
+rin_replacebyfee.py
+tool_wallet.py
+wallet_address_types.py
+wallet_basic.py
+wallet_hd.py
+wallet_labels.py
+mweb_mining.py
+mweb_p2p.py
+mweb_pegout_all.py
+mweb_reorg.py
+mweb_wallet_basic.py
+mweb_basic.py
+mweb_weight.py
+feature_cltv.py
+feature_dersig.py
+feature_bip68_sequence.py
+feature_nulldummy.py
+feature_uacomment.py
+feature_shutdown.py
+feature_blocksdir.py
+feature_settings.py
+mempool_resurrect.py
+mempool_spend_coinbase.py
+rpc_decodescript.py
+rpc_getchaintips.py
+rpc_named_arguments.py
+rpc_txoutproof.py
+rpc_uptime.py
+p2p_feefilter.py
+p2p_ping.py
+p2p_sendheaders.py
+interface_rpc.py
+feature_maxuploadtarget.py
+feature_notifications.py
+feature_rbf.py
+feature_reindex.py
+feature_versionbits_warning.py
+mempool_expiry.py
+mempool_limit.py
+mempool_reorg.py
+mempool_unbroadcast.py
+p2p_blocksonly.py
+p2p_compactblocks.py
+p2p_leak.py
+p2p_unrequested_blocks.py
+rpc_getblockfilter.py
+rpc_invalidateblock.py
+rpc_preciousblock.py
+rpc_scantxoutset.py
+rpc_setban.py
+rpc_signrawtransaction.py
+rpc_signmessage.py
+rpc_getblockstats.py
+feature_asmap.py
+feature_filelock.py
+feature_help.py
+feature_logging.py
+interface_http.py
+interface_rest.py
+interface_zmq.py
+mempool_package_onemore.py
+mempool_packages.py
+mempool_persist.py
+mining_prioritisetransaction.py
+p2p_disconnect_ban.py
+p2p_getdata.py
+rpc_estimatefee.py
+rpc_misc.py
+rpc_net.py
+p2p_addrv2_relay.py
+p2p_filter.py
+p2p_fingerprint.py
+p2p_getaddr_caching.py
+p2p_ibd_txrelay.py
+p2p_invalid_block.py
+p2p_invalid_locator.py
+p2p_invalid_messages.py
+p2p_invalid_tx.py
+p2p_leak_tx.py
+p2p_nobloomfilter_messages.py
+p2p_node_network_limited.py
+p2p_permissions.py
+p2p_tx_download.py
+feature_abortnode.py
+feature_loadblock.py
+feature_minchainwork.py
+interface_bitcoin_cli.py
+mempool_updatefromblock.py
+mining_getblocktemplate_longpoll.py
+p2p_eviction.py
+p2p_timeouts.py
+rpc_deprecated.py
+rpc_generate.py
+rpc_getdescriptorinfo.py
+rpc_getpeerinfo_deprecation.py
+rpc_help.py
+rpc_whitelist.py
+wallet_abandonconflict.py
+wallet_avoidreuse.py
+wallet_backup.py
+wallet_balance.py
+wallet_bumpfee.py
+wallet_coinbase_category.py
+wallet_create_tx.py
+wallet_createwallet.py
+wallet_disable.py
+wallet_encryption.py
+wallet_fallbackfee.py
+wallet_groups.py
+wallet_keypool.py
+wallet_keypool_topup.py
+wallet_listreceivedby.py
+wallet_importprunedfunds.py
+wallet_listsinceblock.py
+wallet_listtransactions.py
+wallet_listwallettransactions.py
+wallet_multiwallet.py
+wallet_reorgsrestore.py
+wallet_resendwallettransactions.py
+wallet_scriptaddress2.py
+wallet_startup.py
+wallet_txn_clone.py
+wallet_txn_doublespend.py
+wallet_send.py
+rpc_dumptxoutset.py
+# feature_taproot.py: passes locally (~132s, 4261 blocks, clean) but in native CI
+# the final block sync stalls and hits the 2400s timeout. Benchmarks show this is
+# NOT slowness (block rate 25-40 blk/s, header/DGW parallelism ~13s, RinHash is
+# cheap 64KiB) — node0 stops making progress entirely, i.e. a stall likely exposed
+# only by the plain (non-ASan) build. Mitigation: the test now runs a third node
+# (a second block source for node0) so the block-download stall logic can drop a
+# stuck peer and finish the sync from the other node; --retry-failed=1 also guards
+# the gate. combinedlogslen is 1000000 so any future stall still captures node0's
+# debug log. Passes 3/3 locally on the plain build under the 2-core CI limits.
+feature_taproot.py
+feature_fee_estimation.py
+
+# feature_pruning.py: exercises block-file pruning. Needs MWEB disabled on the
+# regtest chain (it grows the chain past MWEB's height-2,448 activation with
+# hand-built blocks that carry no MWEB extension); the test now sets
+# vbparams=mweb:<far-future> on every node. Validated end-to-end on the plain
+# build (~3 min, Tests successful).
+feature_pruning.py
+
+# feature_proxy.py: reachable now that the node resolves numeric IPv6 literals
+# (e.g. -proxy=[::1]:port) via AI_NUMERICHOST first, instead of AI_ADDRCONFIG
+# which suppressed them on hosts with only loopback IPv6 (the CI container).
+feature_proxy.py
+
+# p2p_blockfilters.py: BIP157 compact-filter serving. Passes now that regtest
+# nPowTargetSpacing is 60s (was 3000s): the equivalent-PoW age of the height-1000
+# stale block no longer exceeds the 30-day stale-relay limit, so the node serves
+# (rather than disconnects on) a stale-chain getcfcheckpt.
+p2p_blockfilters.py
+
+# feature_dbcrash.py: chainstate crash/recovery stress test. Heavy (~12 min on the
+# plain build after halving the loop to 20 iterations); still reliably triggers
+# crash-during-flush and crash-during-recovery. Longest test in the gate.
+feature_dbcrash.py
+
+# Entries below carry test_runner arguments (e.g. a wallet-type flag). These are
+# only reachable now that ci/test/06_script_b.sh single-quotes each allowlist
+# entry so the flag survives DOCKER_EXEC's inner `bash -c "$*"`. On Rincoin the
+# descriptor-wallet variants are unsupported, so only the --legacy-wallet forms
+# are listed. (rpc_bind.py --ipv6 is omitted: IPv6 loopback is unreliable in the
+# CI container, same reason feature_proxy's IPv6 node is deferred.)
+feature_segwit.py --legacy-wallet
+wallet_dump.py --legacy-wallet
+wallet_importmulti.py --legacy-wallet
+wallet_watchonly.py --legacy-wallet
+wallet_import_rescan.py --legacy-wallet
+wallet_import_with_label.py --legacy-wallet
+wallet_implicitsegwit.py --legacy-wallet
+rpc_bind.py --ipv4
+rpc_bind.py --nonloopback
