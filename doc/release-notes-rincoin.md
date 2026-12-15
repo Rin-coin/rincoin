@@ -63,6 +63,13 @@ Changes since `v1.2.0`:
   them. Below the transition height nothing changes (`70017`), and the same holds on
   the test networks from their transition heights.
 
+- **The user agent is `/RincoinCore:1.2.1/`.** The node announces itself to peers (and
+  in `getnetworkinfo`) under the name `RincoinCore` again; 1.2.0 used
+  `RincoinCommunityCore`. The name is informational and has no effect on connections
+  or consensus. Software that recognizes a Rincoin node by this string should accept
+  both names. The 1.1.0 releases that use the same name are told apart by their
+  version and by protocol version `70018`.
+
 - **Release binaries report their version.** The Linux binaries of 1.2.0 report
   `v1.2.0.0-unk` instead of `v1.2.0`: the image they were built in had no git, so the
   build could not read the tag. The images now have git, and `contrib/build_release.sh`

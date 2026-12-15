@@ -12,7 +12,7 @@
  * for both bitcoind and bitcoin-qt, to make it harder for attackers to
  * target servers or GUI users specifically.
  */
-const std::string CLIENT_NAME("RincoinCommunityCore");
+const std::string CLIENT_NAME("RincoinCore");
 
 /**
  * Label of a pre-release build, reported as a user-agent comment by builds with
