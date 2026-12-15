@@ -70,6 +70,24 @@ Changes since `v1.2.0`:
   both names. The 1.1.0 releases that use the same name are told apart by their
   version and by protocol version `70018`.
 
+- **Faster sync, reindex and startup.** A node computes the RinHash of a header once
+  instead of six to ten times, uses the SIMD code of the processor for it, and loads the
+  block index in parallel. On the test machine (two 64-core processors, mainnet to block
+  `856,391`) a start went from 226 s to about 20 s, `-reindex-chainstate` from about 44
+  minutes to under 5, and block download from about 300 to about 810 blocks per second.
+  Which implementation is used is in `debug.log` (`RinHash: using ...`).
+
+- **RinHash on processors without AVX2.** The SSSE3 code computed wrong hashes and was
+  also chosen on processors that only have SSE2. It is fixed, and before the first hash
+  the node compares the implementation chosen for the processor with the reference code;
+  if they differ, it uses the reference code and shows a warning.
+
+- **More checks of difficulty and proof of work.** The node checks the difficulty of every
+  header it keeps from a batch of headers, checks it again before it stores a block, and
+  checks the proof of work of every entry when it loads the block index. An entry that
+  fails stops the start with the advice to run with `-reindex`. The rules for valid
+  blocks are the same as in 1.2.0.
+
 - **Release binaries report their version.** The Linux binaries of 1.2.0 report
   `v1.2.0.0-unk` instead of `v1.2.0`: the image they were built in had no git, so the
   build could not read the tag. The images now have git, and `contrib/build_release.sh`
