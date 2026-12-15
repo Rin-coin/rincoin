@@ -20,17 +20,15 @@ corresponds to the Litecoin `v0.21.4` base.
 
 ## 1.2.1 (`v1.2.1`)
 
-> **Status: stable release.** `v1.2.1` is a maintenance release of the 1.2 line for the
-> consensus transition at block height 840,000. The consensus rules are those of 1.2.0.
-> Upgrading from 1.2.0, from 1.1.0 or from a 1.2.0 pre-release is a binary replacement:
-> the data directory is opened as it is, without a reindex. Nodes that run 1.2.0 do not
-> need to upgrade before the height; nodes that do not run 1.2.0 yet should install 1.2.1
-> instead.
+> **Status: stable release.** `v1.2.1` is a maintenance release of the 1.2 line, the
+> first published from this repository. The consensus rules are those of 1.2.0.
+> Upgrading from 1.2.0 or from a 1.2.0 pre-release is a binary replacement: the data
+> directory is opened as it is, without a reindex. A data directory that Rincoin Core
+> 1.1.0 used past block 840,000 is switched to the 1.2 chain at the first start (see
+> below); the [migration guide](migration-to-community-chain.md) describes what carries
+> over and what to check.
 >
-> What operators should do before, at and after the height is described in the
-> [operator runbook](https://github.com/rincoin-community/consensus-840k/blob/main/technology/transition-runbook.md).
-> Please report problems at
-> <https://github.com/rincoin-community/rincoin-core/issues>.
+> Please report problems at <https://github.com/Rin-coin/rincoin/issues>.
 
 Changes since `v1.2.0`:
 
