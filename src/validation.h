@@ -40,12 +40,11 @@ class CBlockIndex;
 class CBlockTreeDB;
 class CBlockHeader;
 
-/** Pre-compute GetHash() and GetPoWHash() for a batch of headers in parallel.
- *  Uses std::thread pool (up to hardware_concurrency, max 16 threads).
- *  Each thread processes a non-overlapping slice of the headers vector,
- *  writing results to the corresponding indices of hashes/powHashes.
- *  Safe because CBlockHeader::GetHash()/GetPoWHash() are const and use
- *  only stack/heap-local state (no mutable fields, no global state). */
+/** Pre-compute GetHash() and GetPoWHash() for a batch of headers.
+ *  Headers already in the block index (see HeaderMatchesIndex) take the entry's hash;
+ *  the others are hashed on up to 16 threads (ParallelFor), each writing only its own
+ *  indices of hashes. CBlockHeader::GetHash() is const; its only shared state is the
+ *  header hash cache, which locks internally. Takes cs_main for the index lookups. */
 void PrecomputeHeaderHashes(const std::vector<CBlockHeader>& headers,
                            std::vector<uint256>& hashes,
                            std::vector<uint256>& powHashes);
@@ -320,8 +319,19 @@ void InitScriptExecutionCache();
 
 
 /** Functions for disk access for blocks */
-bool ReadBlockFromDisk(CBlock& block, const FlatFilePos& pos, const Consensus::Params& consensusParams);
+/** Read a block from disk. check_pow=false skips the proof-of-work recomputation; only for callers that verify the header otherwise. */
+bool ReadBlockFromDisk(CBlock& block, const FlatFilePos& pos, const Consensus::Params& consensusParams, bool check_pow = true);
 bool ReadBlockFromDisk(CBlock& block, const CBlockIndex* pindex, const Consensus::Params& consensusParams);
+/**
+ * True when all six header fields of `header` equal those of the block index entry
+ * `index`. The block hash (= PoW hash) is a function of exactly these 80 bytes. For an
+ * entry that holds a header (created by AcceptBlockHeader or loaded by LoadBlockIndexGuts,
+ * which checked its proof of work) or whose hash was just computed from the same header
+ * (TestBlockValidity), a match proves header.GetHash() == index.GetBlockHash() without
+ * recomputing the memory-hard hash. Callers that look an entry up by an untrusted hash
+ * must also require BLOCK_VALID_TREE (see PrecomputeHeaderHashes).
+ */
+bool HeaderMatchesIndex(const CBlockHeader& header, const CBlockIndex& index);
 bool ReadRawBlockFromDisk(std::vector<uint8_t>& block, const FlatFilePos& pos, const CMessageHeader::MessageStartChars& message_start);
 bool ReadRawBlockFromDisk(std::vector<uint8_t>& block, const CBlockIndex* pindex, const CMessageHeader::MessageStartChars& message_start);
 

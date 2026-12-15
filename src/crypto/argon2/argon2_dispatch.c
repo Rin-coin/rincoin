@@ -2,7 +2,7 @@
  * Argon2 CPU feature detection and runtime dispatch
  *
  * Provides runtime selection of optimal Argon2 implementation based on
- * available CPU features (AVX2, SSSE3, SSE2, or reference fallback).
+ * available CPU features (AVX-512, AVX2, SSSE3, or reference fallback).
  *
  * Adapted for Rincoin project
  */
@@ -18,19 +18,29 @@
  * Check which implementations are compiled in
  * These are defined by the build system
  */
-#if defined(ENABLE_AVX512) || (defined(__AVX512F__) && defined(__AVX512DQ__) && (defined(__x86_64__) || defined(_M_X64)))
+/*
+ * Rincoin: RinHash is consensus code, so an implementation is only dispatched when the
+ * build system enables it explicitly (never from compiler target macros such as those
+ * set by -march=native), and every selection is checked against the reference
+ * implementation at initialization (see argon2_dispatch_init).
+ *
+ * - AVX2, SSSE3, AVX-512: each enabled by the build when the compiler supports the
+ *   instruction set (ENABLE_AVX2, ENABLE_SSSE3, ENABLE_AVX512).
+ * - SSE2 without SSSE3: reference implementation (argon2_ssse3.c is built with -mssse3).
+ */
+#if defined(ENABLE_AVX512) && (defined(__x86_64__) || defined(_M_X64))
 #define HAVE_AVX512_IMPL 1
 #else
 #define HAVE_AVX512_IMPL 0
 #endif
 
-#if defined(ENABLE_AVX2) || (defined(__AVX2__) && (defined(__x86_64__) || defined(_M_X64)))
+#if defined(ENABLE_AVX2) && (defined(__x86_64__) || defined(_M_X64))
 #define HAVE_AVX2_IMPL 1
 #else
 #define HAVE_AVX2_IMPL 0
 #endif
 
-#if defined(ENABLE_SSSE3) || (defined(__SSSE3__) && (defined(__x86_64__) || defined(_M_X64) || defined(__i386__) || defined(_M_IX86)))
+#if defined(ENABLE_SSSE3) && (defined(__x86_64__) || defined(_M_X64) || defined(__i386__) || defined(_M_IX86))
 #define HAVE_SSSE3_IMPL 1
 #else
 #define HAVE_SSSE3_IMPL 0
@@ -156,6 +166,7 @@ int argon2_detect_cpu_features(void) {
  * Global dispatch state
  */
 static volatile int g_dispatch_initialized = 0;
+static int g_selftest_failed = 0;
 static argon2_impl_type_t g_current_impl = ARGON2_IMPL_REF;
 static argon2_fill_segment_fn g_fill_segment_fn = NULL;
 static int g_cpu_features = 0;
@@ -213,14 +224,10 @@ static argon2_fill_segment_fn select_impl(int features, argon2_impl_type_t *impl
 #endif
 
 #if HAVE_SSSE3_IMPL
-    /* x86/x86-64: Check for SSSE3 (better shuffles) or SSE2 */
+    /* x86/x86-64: SSSE3. SSE2-only CPUs use the reference path: argon2_ssse3.c is
+     * built with -mssse3 and would fault on pshufb. */
     if (features & ARGON2_CPU_FEATURE_SSSE3) {
         *impl_type = ARGON2_IMPL_SSSE3;
-        return fill_segment_ssse3;
-    }
-    if (features & ARGON2_CPU_FEATURE_SSE2) {
-        /* SSE2 uses the same code path as SSSE3 with different rotation macros */
-        *impl_type = ARGON2_IMPL_SSE2;
         return fill_segment_ssse3;
     }
 #endif
@@ -233,8 +240,48 @@ static argon2_fill_segment_fn select_impl(int features, argon2_impl_type_t *impl
 /*
  * Initialize dispatch system
  */
+/*
+ * Hash a few fixed inputs with the RinHash Argon2d parameters using fill function fn.
+ * Must only run inside argon2_dispatch_init (single-threaded, see there).
+ */
+static void selftest_run(argon2_fill_segment_fn fn, uint8_t out[3][32]) {
+    static const char salt[] = "RinCoinSalt";
+    int i;
+    g_fill_segment_fn = fn;
+    for (i = 0; i < 3; i++) {
+        uint8_t pwd[32];
+        argon2_context ctx;
+        memset(pwd, 0x5a ^ (i * 37), sizeof(pwd));
+        pwd[0] = (uint8_t)i;
+        memset(&ctx, 0, sizeof(ctx));
+        ctx.out = out[i];
+        ctx.outlen = 32;
+        ctx.pwd = pwd;
+        ctx.pwdlen = 32;
+        ctx.salt = (uint8_t *)salt;
+        ctx.saltlen = sizeof(salt) - 1;
+        ctx.t_cost = 2;
+        ctx.m_cost = 64;
+        ctx.lanes = 1;
+        ctx.threads = 1;
+        ctx.version = ARGON2_VERSION_13;
+        ctx.flags = ARGON2_DEFAULT_FLAGS;
+        if (argon2d_ctx(&ctx) != ARGON2_OK) {
+            memset(out[i], 0, 32);
+        }
+    }
+}
+
+/*
+ * Initialize dispatch system.
+ *
+ * Not thread-safe by itself: callers must make sure the first call happens before any
+ * concurrent use (RinHash() does this through a C++ function-local static).
+ */
 void argon2_dispatch_init(void) {
-    /* Simple double-check locking pattern */
+    argon2_fill_segment_fn selected;
+    argon2_impl_type_t selected_type;
+
     if (g_dispatch_initialized) {
         return;
     }
@@ -243,7 +290,25 @@ void argon2_dispatch_init(void) {
     g_cpu_features = argon2_detect_cpu_features();
 
     /* Select best implementation */
-    g_fill_segment_fn = select_impl(g_cpu_features, &g_current_impl);
+    selected = select_impl(g_cpu_features, &selected_type);
+
+    if (selected_type != ARGON2_IMPL_REF) {
+        /* Self-test: the selected implementation must reproduce the reference results. */
+        uint8_t ref_out[3][32];
+        uint8_t sel_out[3][32];
+        g_dispatch_initialized = 1; /* let fill_segment_dispatch use g_fill_segment_fn */
+        selftest_run(fill_segment, ref_out);
+        selftest_run(selected, sel_out);
+        g_dispatch_initialized = 0;
+        if (memcmp(ref_out, sel_out, sizeof(ref_out)) != 0) {
+            g_selftest_failed = 1;
+            selected = fill_segment;
+            selected_type = ARGON2_IMPL_REF;
+        }
+    }
+
+    g_fill_segment_fn = selected;
+    g_current_impl = selected_type;
 
     /* Memory barrier to ensure all writes are visible */
 #ifdef __GNUC__
@@ -253,6 +318,10 @@ void argon2_dispatch_init(void) {
 #endif
 
     g_dispatch_initialized = 1;
+}
+
+int argon2_dispatch_selftest_failed(void) {
+    return g_selftest_failed;
 }
 
 /*
@@ -270,10 +339,9 @@ void argon2_set_impl(argon2_impl_type_t impl) {
         break;
 
 #if HAVE_SSSE3_IMPL
-    case ARGON2_IMPL_SSE2:
     case ARGON2_IMPL_SSSE3:
-        if (g_cpu_features & (ARGON2_CPU_FEATURE_SSE2 | ARGON2_CPU_FEATURE_SSSE3)) {
-            g_current_impl = impl;
+        if (g_cpu_features & ARGON2_CPU_FEATURE_SSSE3) {
+            g_current_impl = ARGON2_IMPL_SSSE3;
             g_fill_segment_fn = fill_segment_ssse3;
         }
         break;
@@ -298,8 +366,12 @@ void argon2_set_impl(argon2_impl_type_t impl) {
 #endif
 
     default:
-        /* Auto-detect: re-run selection */
+        /* Auto-detect: re-run selection; keep the reference one if the self-test failed */
         g_fill_segment_fn = select_impl(g_cpu_features, &g_current_impl);
+        if (g_selftest_failed) {
+            g_current_impl = ARGON2_IMPL_REF;
+            g_fill_segment_fn = fill_segment;
+        }
         break;
     }
 }
