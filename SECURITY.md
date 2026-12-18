@@ -87,8 +87,9 @@ The older releases v0.1.0 and v1.0.1, and the tags v1.0.1 to v1.0.3, are not sig
 
 | Version | Status |
 |---------|--------|
-| Rincoin Community Core 1.2.0 | Supported. Published at [rincoin-community/rincoin-core](https://github.com/rincoin-community/rincoin-core/releases/tag/v1.2.0); later releases are published here. |
-| Rincoin Community Core 1.1.0 | Stopped at block 839,999 by design. Upgrade to 1.2.0. |
+| Rincoin Community Core 1.2.1 | Supported. |
+| Rincoin Community Core 1.2.0 | Upgrade to 1.2.1. Published at [rincoin-community/rincoin-core](https://github.com/rincoin-community/rincoin-core/releases/tag/v1.2.0). |
+| Rincoin Community Core 1.1.0 | Stopped at block 839,999 by design. Upgrade to 1.2.1. |
 | Rincoin Core 1.1.0 | Follows the other chain since block 840,010. Continued separately at [rincoin-core/rincoin](https://github.com/rincoin-core/rincoin); report issues with it there. To move to the Community Core chain, see the [migration guide](doc/migration-to-community-chain.md). |
 | Earlier releases | Not supported. |
 | `dev` branch | Not a release; no support commitment. |
