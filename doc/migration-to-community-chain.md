@@ -1,12 +1,12 @@
 # Moving from Rincoin Core 1.1.0 to the Community Core chain
 
-This guide is for people who run **Rincoin Core 1.1.0** (or a wallet, pool or service built on it) and want to follow the chain followed by **Rincoin Community Core 1.2.0**. It describes what carries over, what does not, and how to switch a node and its wallet.
+This guide is for people who run **Rincoin Core 1.1.0** (or a wallet, pool or service built on it) and want to follow the chain followed by **Rincoin Community Core** (1.2.0 and later). It describes what carries over, what does not, and how to switch a node and its wallet.
 
 Since block 840,010 the two implementations follow different chains. Both chains share every block through 840,009. See [Two implementations](../README.md#the-two-implementations) in the README for the release links and the reference hashes of block 840,010.
 
 ## What carries over and what does not
 
-- **Keys and addresses carry over.** Both implementations use the same wallet format. A `wallet.dat` from Rincoin Core 1.1.0 opens in Rincoin Community Core 1.2.0 and controls the same addresses.
+- **Keys and addresses carry over.** Both implementations use the same wallet format. A `wallet.dat` from Rincoin Core 1.1.0 opens in Rincoin Community Core and controls the same addresses.
 - **Coins you held at block 840,009 exist on both chains.** Spending them on one chain does not spend them on the other. Each chain's replay protection prevents a transaction made for one chain from being valid on the other.
 - **Coins received only on the Rincoin Core 1.1.0 chain after block 840,009 do not carry over.** This includes payments, exchange withdrawals and mining rewards that exist only on that chain. Switching software does not move them.
 - **Coins received on the Community Core chain are found** once your node has synchronized, provided the wallet holds their keys.
@@ -20,7 +20,7 @@ On a node that has reached block 840,010, run `getblockhash 840010` (in the GUI:
 
 1. Pause mining, automated payments and anything else that sends or receives coins through the node, then stop Rincoin Core 1.1.0 cleanly (`stop`, or *File → Exit* in the GUI) and wait until it has exited.
 2. Back up every wallet file (`wallet.dat`, or the `wallets/` directory) and keep the backup offline. If you use an external wallet directory (`-walletdir`), back that up too.
-3. Download **Rincoin Community Core 1.2.0** and verify it before running it, as described in its [SECURITY.md](https://github.com/rincoin-community/rincoin-core/blob/v1.2.0/SECURITY.md#verifying-a-release).
+3. Download **Rincoin Community Core 1.2.1** or later and verify it before running it, as described in [SECURITY.md](../SECURITY.md#verifying-a-release).
 4. Never run both implementations against the same data directory at the same time.
 
 ## Option A: new data directory, existing wallet (recommended)
@@ -31,37 +31,18 @@ This is the simplest and most robust way. The node downloads and validates the C
 2. Create a new, empty data directory for Rincoin Community Core.
 3. Copy your wallet files into it: `wallet.dat` into the new directory, or the whole `wallets/` directory if you have one.
 4. If you used a `rincoin.conf`, copy it as well and review it. Remove any `connect=` or `addnode=` lines that point to nodes on the Rincoin Core 1.1.0 chain.
-5. Start Rincoin Community Core 1.2.0 with the new data directory (`-datadir=<path>`, or choose it in the GUI's first-start dialog) and wait for it to synchronize. The wallet is scanned while the chain is downloaded; until the node has caught up, the wallet shows its history as unconfirmed.
+5. Start Rincoin Community Core with the new data directory (`-datadir=<path>`, or choose it in the GUI's first-start dialog) and wait for it to synchronize. The wallet is scanned while the chain is downloaded; until the node has caught up, the wallet shows its history as unconfirmed.
 6. Check `getblockhash 840010` against the Community Core hash, then continue with [After switching](#after-switching).
 
 Full synchronization takes longer than Option B (about an hour in testing, against a few minutes), and needs the disk space of a full node unless you enable pruning.
 
 ## Option B: reuse the existing data directory (advanced)
 
-This avoids downloading the shared history again. It needs the blocks and undo data from block 840,010 onward. On a pruned node, check `getblockchaininfo` first: `pruneheight` must be 840010 or lower, otherwise use Option A. Work on a copy of the data directory.
+This avoids downloading the shared history again. Rincoin Community Core 1.2.1 and later switch such a data directory to the Community Core chain by themselves at the first start. They need the blocks and undo data from block 840,000 onward. On a pruned node, check `getblockchaininfo` first: `pruneheight` must be 840000 or lower, otherwise use Option A. Work on a copy of the data directory.
 
-Commands are for the GUI console; in a terminal, prefix them with `rincoin-cli` and select the correct data directory.
-
-1. Start **Rincoin Core 1.1.0** on the copy with `-networkactive=0`. Check that `getblockhash 840010` returns the Rincoin Core 1.1.0 hash, then disconnect that branch:
-
-   ```text
-   invalidateblock 00000001e6bb3bbe957d5e7b30040339bb204631ca70fe7d44bfc40e1881962c
-   getblockcount
-   ```
-
-   Expect height **840009**. If the command fails or the height differs, stop and use Option A. Stop the node with `stop`.
-
-2. Start **Rincoin Community Core 1.2.0** on the same copy with `-networkactive=0 -persistmempool=0`, without `-reindex`, and clear any earlier rejection of the Community Core branch:
-
-   ```text
-   reconsiderblock 000000031c1c3b8017518e42e229583dc15ea943059435a8ae65431a8768a0bb
-   ```
-
-   `Block not found` is the usual answer: Rincoin Core 1.1.0 did not store the Community Core branch, so the block comes from peers in the next step. Do not reconsider block 840009 instead: that undoes the invalidation from step 1.
-
-3. Review `rincoin.conf` as in Option A, step 4, then run `setnetworkactive true`. The node disconnects peers that still serve the Rincoin Core 1.1.0 chain, so it may show no connections for a minute or two before it finds Community Core peers. Wait for synchronization, check `getblockhash 840010` against the Community Core hash, and continue with [After switching](#after-switching).
-
-If Rincoin Community Core is started on a data directory that still has the Rincoin Core 1.1.0 branch connected, it first stays on that branch and may even accept further blocks of it. It leaves the branch when it receives a block with a Rincoin Core 1.1.0 transaction, which it rejects, and then switches to the Community Core chain by itself. Until then the node and its wallet show the Rincoin Core 1.1.0 chain. Step 1 makes the switch explicit and immediate; do not rely on the automatic one, especially on a node used for mining or payments.
+1. Review `rincoin.conf` as in Option A, step 4.
+2. Start **Rincoin Community Core** on the copy, without `-reindex`. At its first start it disconnects the blocks that Rincoin Core 1.1.0 connected from block 840,000 on and chooses the chain again under its own rules. Blocks that the two chains share are not downloaded again. This happens once; later starts do nothing extra. A pruned node that no longer has the blocks to disconnect stops and asks for `-reindex`; use Option A instead.
+3. The node disconnects peers that still serve the Rincoin Core 1.1.0 chain, so it may show no connections for a minute or two before it finds Community Core peers. Wait for synchronization, check `getblockhash 840010` against the Community Core hash, and continue with [After switching](#after-switching).
 
 ## After switching
 

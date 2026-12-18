@@ -141,7 +141,7 @@ noted below.
 | Versionbits window / threshold | `8,064` / `6,048` |
 | Taproot (height-based)        | start `2,161,152`, timeout `2,370,816` |
 | MWEB                          | never activated (the test networks derive theirs from Litecoin's `2,217,600` / `2,427,264`) |
-| Last checkpoint               | `744,278` |
+| Last checkpoint               | `854,227` |
 | Minimum chain work            | `0x…0790415d8f4bee`, the work of block `750,000` |
 | Assumed-valid block           | `00000001115a0298260b3f6d0ed73a1174aefcc337aaea997c79ce7e7c3d683a` (`750,000`) |
 
@@ -248,10 +248,14 @@ below the floor in force are disconnected during the version handshake.
 
 | Network  | From genesis | From the transition height |
 | -------- | ------------ | -------------------------- |
-| mainnet  | `70017`      | `70018` from `840,000` |
-| testnet  | `70017`      | `70018` from `8,400` |
-| regtest  | `70017`      | `70018` from `840` |
-| preview  | `70017`      | `70018` from `840` |
+| mainnet  | `70017`      | `70019` from `840,000` |
+| testnet  | `70017`      | `70019` from `8,400` |
+| regtest  | `70017`      | `70019` from `840` |
+| preview  | `70017`      | `70019` from `840` |
+
+Up to 1.2.0 the floor from the transition height was `70018`, which the 1.1.0
+releases also advertise. Since 1.2.1 it is `70019`, so a node past the transition
+height connects only to peers of the 1.2 line.
 
 See `rinhash_peer_proto_floor_params` in
 [`src/test/rinhash_tests.cpp`](../src/test/rinhash_tests.cpp) and

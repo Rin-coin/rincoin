@@ -63,6 +63,14 @@ public:
 };
 
 
+//! Hit/miss counters of the block header hash memoization. Defined only in builds
+//! configured with --enable-sync-perf (see util/syncperf.h).
+struct BlockHashCacheStats {
+    uint64_t hits;
+    uint64_t misses;
+};
+BlockHashCacheStats GetBlockHashCacheStats();
+
 class CBlock : public CBlockHeader
 {
 public:

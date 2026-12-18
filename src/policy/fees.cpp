@@ -189,13 +189,22 @@ void TxConfirmStats::Record(int blocksToConfirm, double feerate)
 void TxConfirmStats::UpdateMovingAverages()
 {
     assert(confAvg.size() == failAvg.size());
-    for (unsigned int j = 0; j < buckets.size(); j++) {
-        for (unsigned int i = 0; i < confAvg.size(); i++) {
-            confAvg[i][j] *= decay;
-            failAvg[i][j] *= decay;
+    // Every element is multiplied by decay once, so the order does not change
+    // the result. Walking each row in turn keeps the memory access sequential,
+    // and the local copy of decay lets the compiler vectorize the loops.
+    const double d = decay;
+    const size_t n_buckets = buckets.size();
+    for (unsigned int i = 0; i < confAvg.size(); i++) {
+        double* const conf = confAvg[i].data();
+        double* const fail = failAvg[i].data();
+        for (size_t j = 0; j < n_buckets; j++) {
+            conf[j] *= d;
+            fail[j] *= d;
         }
-        m_feerate_avg[j] *= decay;
-        txCtAvg[j] *= decay;
+    }
+    for (size_t j = 0; j < n_buckets; j++) {
+        m_feerate_avg[j] *= d;
+        txCtAvg[j] *= d;
     }
 }
 

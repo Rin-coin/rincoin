@@ -27,9 +27,11 @@
  */
 #ifdef __SSSE3__
 
-/* SSSE3: Use shuffle for 16 and 24-bit rotations */
-static const __m128i r16_ssse3 = {0x0504070601000302ULL, 0x0D0C0F0E09080B0AULL};
-static const __m128i r24_ssse3 = {0x0407060500030201ULL, 0x0C0F0E0D080B0A09ULL};
+/* SSSE3: Use shuffle for 16 and 24-bit rotations of 64-bit lanes */
+#define r16_ssse3 \
+    (_mm_setr_epi8(2, 3, 4, 5, 6, 7, 0, 1, 10, 11, 12, 13, 14, 15, 8, 9))
+#define r24_ssse3 \
+    (_mm_setr_epi8(3, 4, 5, 6, 7, 0, 1, 2, 11, 12, 13, 14, 15, 8, 9, 10))
 
 #define rotr32_ssse3(x) _mm_shuffle_epi32((x), _MM_SHUFFLE(2, 3, 0, 1))
 #define rotr24_ssse3(x) _mm_shuffle_epi8((x), r24_ssse3)

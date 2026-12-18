@@ -11,11 +11,11 @@ whose height the chain has reached; peers advertising a lower version are
 disconnected during the version handshake (this is independent of the older
 MIN_PEER_PROTO_VERSION = 31800 obsolete-version cutoff).
 
-On regtest the schedule is {{0, 70017}, {840, 70018}}: 70017 is required from
-genesis and the floor rises to 70018 at the transition height 840 (4 halving
-intervals of 210). LOW_VERSION (70017) is therefore accepted below height 840 but
-rejected at/after it. The node itself advertises PROTOCOL_VERSION 70019, which is
-above the floor on both sides of the boundary.
+On regtest the schedule is {{0, 70017}, {840, 70019}}: 70017 is required from
+genesis and the floor rises to 70019 at the transition height 840 (4 halving
+intervals of 210). Peers at 70017 (1.0.x) and 70018 (1.1.0) are therefore
+accepted below height 840 but rejected at/after it. The node itself advertises
+PROTOCOL_VERSION 70019, which is at the floor on both sides of the boundary.
 """
 
 from test_framework.messages import msg_version
@@ -25,10 +25,9 @@ from test_framework.util import assert_equal, p2p_port
 
 
 REGTEST_FLOOR_HEIGHT = 840
-REGTEST_FLOOR = 70018
-LOW_VERSION = 70017   # one below the floor
-HIGH_VERSION = 70018  # at the floor
-CURRENT_VERSION = 70019  # PROTOCOL_VERSION of this release line
+REGTEST_FLOOR = 70019
+BELOW_FLOOR_VERSIONS = (70017, 70018)  # the 1.0.x and 1.1.0 releases
+CURRENT_VERSION = 70019  # PROTOCOL_VERSION of this release line, at the floor
 OBSOLETE_VERSION = 31799  # one below MIN_PEER_PROTO_VERSION (31800)
 
 
@@ -87,21 +86,23 @@ class MinPeerProtoFloorTest(BitcoinTestFramework):
         self.connect_expect_reject(node, OBSOLETE_VERSION,
                                    "using obsolete version %d" % OBSOLETE_VERSION)
 
-        self.log.info("Below floor height: a low-version peer is accepted")
-        node.add_p2p_connection(FixedVersionPeer(LOW_VERSION))
-        peers = node.getpeerinfo()
-        assert_equal(len(peers), 1)
-        assert_equal(peers[0]["version"], LOW_VERSION)
-        node.disconnect_p2ps()
+        self.log.info("Below floor height: peers below the later floor are accepted")
+        for version in BELOW_FLOOR_VERSIONS:
+            node.add_p2p_connection(FixedVersionPeer(version))
+            peers = node.getpeerinfo()
+            assert_equal(len(peers), 1)
+            assert_equal(peers[0]["version"], version)
+            node.disconnect_p2ps()
 
         self.log.info("Mine to one block before the floor height; still dormant")
         addr = node.getnewaddress()
         node.generatetoaddress(REGTEST_FLOOR_HEIGHT - 1, addr)
         assert_equal(node.getblockcount(), REGTEST_FLOOR_HEIGHT - 1)
 
-        node.add_p2p_connection(FixedVersionPeer(LOW_VERSION))
-        assert_equal(node.getpeerinfo()[0]["version"], LOW_VERSION)
-        node.disconnect_p2ps()
+        for version in BELOW_FLOOR_VERSIONS:
+            node.add_p2p_connection(FixedVersionPeer(version))
+            assert_equal(node.getpeerinfo()[0]["version"], version)
+            node.disconnect_p2ps()
 
         self.log.info("Mine past the floor block; floor now %d", REGTEST_FLOOR)
         # Mine a few blocks past the floor height so the tip is unambiguously
@@ -112,16 +113,10 @@ class MinPeerProtoFloorTest(BitcoinTestFramework):
         node.generatetoaddress(5, addr)
         assert_equal(node.getblockcount(), REGTEST_FLOOR_HEIGHT + 4)
 
-        self.log.info("At/above floor height: low-version peer is disconnected")
-        self.connect_expect_reject(node, LOW_VERSION,
-                                   "below RinHash floor %d" % REGTEST_FLOOR)
-
-        self.log.info("At/above floor height: high-version peer is accepted")
-        node.add_p2p_connection(FixedVersionPeer(HIGH_VERSION))
-        peers = node.getpeerinfo()
-        assert_equal(len(peers), 1)
-        assert_equal(peers[0]["version"], HIGH_VERSION)
-        node.disconnect_p2ps()
+        for version in BELOW_FLOOR_VERSIONS:
+            self.log.info("At/above floor height: a peer at %d is disconnected", version)
+            self.connect_expect_reject(node, version,
+                                       "using version %d below RinHash floor %d" % (version, REGTEST_FLOOR))
 
         self.log.info("At/above floor height: a peer at the current protocol version is accepted")
         node.add_p2p_connection(FixedVersionPeer(CURRENT_VERSION))

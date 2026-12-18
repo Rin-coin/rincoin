@@ -707,17 +707,68 @@ sha256sum rincoin-1.0.1-x86_64-linux-gnu.tar.gz
 # Compare with published SHA256SUMS.txt
 ```
 
-### GPG Signing
+### Signing and publishing a release
 
-For official releases, consider signing the binaries:
+Pushing a `v*` tag runs `.github/workflows/release-build.yml`. It builds every target from
+the tagged commit and attaches the archives, `SHA256SUMS.txt` and `README.txt` to a **draft**
+release for that tag. Only the final job of the workflow can write to the repository; the
+workflow holds no signing key and signs nothing.
 
-```bash
-# Sign the checksums file
-gpg --detach-sign --armor SHA256SUMS.txt
+A tag must point at a commit on `master` that contains this workflow: a tag build runs the
+copy of the workflow from the tagged commit, not the one on the default branch.
 
-# Verify signature
-gpg --verify SHA256SUMS.txt.asc SHA256SUMS.txt
-```
+A maintainer then:
+
+1. Downloads every file of the draft and checks that each archive matches `SHA256SUMS.txt`
+   and that no archive is missing from it:
+
+   ```bash
+   gh release download <tag> --dir <tag>-check
+   cd <tag>-check
+   sha256sum -c SHA256SUMS.txt          # every line must report OK
+   ls rincoin-* Rincoin-Qt-* | sort > files.txt
+   cut -d' ' -f3 SHA256SUMS.txt | sort | diff - files.txt   # no output
+   ```
+
+2. Builds the same tag locally (`contrib/build_release.sh --local --version <tag> --only
+   linux-x86_64-ubuntu20`) and compares the `bin/SHA256SUMS.txt` inside the matching
+   archive with the local build. `rincoind`, `rincoin-cli`, `rincoin-tx` and
+   `rincoin-wallet` must be identical; `rincoin-qt` is not reproducible. Step 1 shows only
+   that the files match the checksums produced by the same build; this step checks that the
+   build matches the tagged source.
+3. Signs the checksums offline with their own key and uploads the signature to the draft:
+
+   ```bash
+   gpg --detach-sign --armor SHA256SUMS.txt
+   gpg --verify SHA256SUMS.txt.asc SHA256SUMS.txt
+   gh release upload <tag> SHA256SUMS.txt.asc
+   ```
+
+4. Publishes the draft: `gh release edit <tag> --draft=false` (or *Publish release* on
+   GitHub). A stable release becomes the latest release; a tag with a suffix after a dash
+   stays a pre-release.
+
+If the workflow runs again for the same tag, it first removes every file from the draft,
+the signature included, because the new build writes a new `SHA256SUMS.txt`. Repeat the
+steps above. A run for a tag whose release is already published fails without changing it;
+a fix needs a new version.
+
+#### What is enforced and what is policy
+
+Enforced by the workflow and the repository settings:
+
+- The workflow never publishes a release and cannot sign one.
+- A build never changes a published release.
+- Only the publish job has write access; the build jobs read the repository only.
+- With the tag rulesets in place, existing `v*` tags cannot be moved or deleted, and only
+  release maintainers can create new ones.
+
+Policy, not enforced by GitHub:
+
+- A release is published only after steps 1 to 3, with a signature by a key listed in
+  [SECURITY.md](../SECURITY.md#verifying-a-release). Anyone with write access can
+  technically publish a draft without a signature or upload a wrong one; users who verify
+  the signature as described in SECURITY.md detect both.
 
 ## Additional Resources
 

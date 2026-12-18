@@ -362,6 +362,53 @@ BOOST_AUTO_TEST_CASE( divide )
     BOOST_CHECK_THROW(R2L / ZeroL, uint_error);
 }
 
+// Bit-wise long division: the algorithm operator/= used for every divisor
+// before divisors of up to 32 bits got a one-limb-at-a-time path.
+static arith_uint256 BitwiseDivide(const arith_uint256& n, const arith_uint256& d)
+{
+    arith_uint256 num = n;
+    arith_uint256 div = d;
+    arith_uint256 quotient;
+    if (div.bits() > num.bits()) return quotient;
+    int shift = num.bits() - div.bits();
+    div <<= shift;
+    while (shift >= 0) {
+        if (num >= div) {
+            num -= div;
+            quotient |= arith_uint256(1) << shift;
+        }
+        div >>= 1;
+        shift--;
+    }
+    return quotient;
+}
+
+BOOST_AUTO_TEST_CASE( divide_small_divisor ) // the path for divisors of up to 32 bits
+{
+    const auto check = [](const arith_uint256& n, uint32_t d32) {
+        const arith_uint256 d(d32);
+        const arith_uint256 q = n / d;
+        BOOST_CHECK(q == BitwiseDivide(n, d));
+        // The remainder this quotient leaves is below the divisor.
+        BOOST_CHECK(n - q * d < d);
+    };
+    const std::vector<arith_uint256> fixed_numerators{ZeroL, OneL, MaxL, R1L, R2L, HalfL, arith_uint256(0xffffffffUL), arith_uint256(0x100000000ULL)};
+    const std::vector<uint32_t> fixed_divisors{1, 2, 3, 7, 24, 25, 0x7fffffff, 0x80000000, 0xfffffffe, 0xffffffff};
+    for (const arith_uint256& n : fixed_numerators) {
+        for (uint32_t d : fixed_divisors) check(n, d);
+    }
+    for (int i = 0; i < 20000; i++) {
+        arith_uint256 n = UintToArith256(InsecureRand256());
+        n >>= InsecureRandRange(256);
+        const uint32_t d = InsecureRand32() >> InsecureRandRange(32);
+        if (d != 0) check(n, d);
+        check(n, fixed_divisors[i % fixed_divisors.size()]);
+    }
+    // Divisors just above 32 bits still take the bit-wise path.
+    BOOST_CHECK(R1L / arith_uint256(0x100000000ULL) == BitwiseDivide(R1L, arith_uint256(0x100000000ULL)));
+    BOOST_CHECK(MaxL / arith_uint256(0x1ffffffffULL) == BitwiseDivide(MaxL, arith_uint256(0x1ffffffffULL)));
+}
+
 
 static bool almostEqual(double d1, double d2)
 {
