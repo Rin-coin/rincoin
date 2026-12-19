@@ -12,16 +12,16 @@ Following discussions with Rincoin's founder, 七夕凛, development has moved b
 
 ### Current state
 
-The source in this repository is **Rincoin Community Core**, from version 1.2.0 on. The first release published from this repository will be v1.2.1; until then, use the 1.2.0 release linked below. The previous source, **Rincoin Core 1.1.0**, is preserved in the branch [`archive/rincoin-core-1.1`](https://github.com/Rin-coin/rincoin/tree/archive/rincoin-core-1.1), and its releases remain available here unchanged. The history of both lines and their attribution are preserved. A [migration guide](doc/migration-to-community-chain.md) explains how to move from Rincoin Core 1.1.0.
+The source in this repository is **Rincoin Community Core**, from version 1.2.0 on. The first release published from this repository is v1.2.1. The previous source, **Rincoin Core 1.1.0**, is preserved in the branch [`archive/rincoin-core-1.1`](https://github.com/Rin-coin/rincoin/tree/archive/rincoin-core-1.1), and its releases remain available here unchanged. The history of both lines and their attribution are preserved. A [migration guide](doc/migration-to-community-chain.md) explains how to move from Rincoin Core 1.1.0.
 
 Different validation rules took effect at block 840,000 on 30 November 2026. Both chains share every block through 840,009 and diverge at 840,010. Each implementation rejects the other branch under its own validation rules.
 
 ### The two implementations
 
-| | Rincoin Community Core 1.2.0 | Rincoin Core 1.1.0 |
+| | Rincoin Community Core 1.2 | Rincoin Core 1.1.0 |
 | :--- | :--- | :--- |
 | Repository | This repository; 1.2.0 was published at [rincoin-community/rincoin-core](https://github.com/rincoin-community/rincoin-core) | [rincoin-core/rincoin](https://github.com/rincoin-core/rincoin), continued separately; earlier releases also in this repository |
-| Release | [v1.2.0](https://github.com/rincoin-community/rincoin-core/releases/tag/v1.2.0) | [v1.1.0](https://github.com/Rin-coin/rincoin/releases/tag/v1.1.0) |
+| Release | [v1.2.1](https://github.com/Rin-coin/rincoin/releases/tag/v1.2.1) | [v1.1.0](https://github.com/Rin-coin/rincoin/releases/tag/v1.1.0) |
 | Security policy and signing key | [SECURITY.md](SECURITY.md#verifying-a-release) | [Rincoin Core SECURITY.md](https://github.com/rincoin-core/rincoin/blob/master/SECURITY.md) |
 | Explorer | [explorer.rincoin.tech](https://explorer.rincoin.tech) | [explorer.rincoin.org](https://explorer.rincoin.org) |
 | Block 840,010 hash | `000000031c1c3b8017518e42e229583dc15ea943059435a8ae65431a8768a0bb` | `00000001e6bb3bbe957d5e7b30040339bb204631ca70fe7d44bfc40e1881962c` |
@@ -36,7 +36,7 @@ In the GUI console, enter `getblockhash 840010`. Compare the result with the tab
 
 The earlier **Rincoin Community Core 1.1.0** stops at block 839,999 by design. It is not the same implementation as **Rincoin Core 1.1.0**; the version number alone is insufficient.
 
-| Mainnet rule | Rincoin Community Core 1.2.0 | Rincoin Core 1.1.0 |
+| Mainnet rule | Rincoin Community Core 1.2 | Rincoin Core 1.1.0 |
 | :--- | :--- | :--- |
 | Replay protection from block 840,000 | ECDSA signatures require `SIGHASH_FORKID`, with fork ID 840 | Ordinary transactions require version `0x52494E33` (RIN3) |
 | Subsidy schedule | 4, 2, 1 and 0.6 RIN from heights 840,000, 2,100,000, 4,200,000 and 6,300,000; zero from 234,587,500 | Same steps down to 0.6 RIN, continuing indefinitely under the current rules |
@@ -52,7 +52,7 @@ This is a summary, not an exhaustive compatibility specification. Further detail
 
 ### What to do now
 
-To use the Community Core chain now, download the **Community Core 1.2.0** release linked above. Verify each implementation's downloads using its published signing key. For chain identification and recovery guidance, see [Chain status](https://www.rincoin.tech/chain-status).
+To use the Community Core chain now, download the **Community Core 1.2.1** release linked above. Verify each implementation's downloads using its published signing key. For chain identification and recovery guidance, see [Chain status](https://www.rincoin.tech/chain-status).
 
 To move an existing Rincoin Core 1.1.0 node or wallet to the Community Core chain, follow the [migration guide](doc/migration-to-community-chain.md). The repository transition does not itself stop the separate chain or move anyone's node automatically.
 
