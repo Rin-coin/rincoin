@@ -212,14 +212,14 @@ public:
         consensus.DGWHeight = 30000; // Dark Gravity Wave (DGW) difficulty adjustment algorithm
         // Peer-protocol-version floor schedule (height -> min version): 70017 is
         // the MWEB-capable baseline required from genesis (symbolic: the network
-        // already runs >= 70017); 70018 (RinHash-aware) is required from the
-        // fourth-halving boundary onward.
+        // already runs >= 70017); 70019 (the 1.2 line, which follows the rules
+        // of the transition) is required from the transition height onward.
         // Height-840,000 transition (S6/b subsidy, sig_fork_id, activation-block coinbase rule).
         SetS6bSchedule(consensus);
         assert(consensus.nS6bHeight == 840000);
         assert(consensus.vS6bSubsidyPhases.back().nStartHeight == 234587500);
         assert(800 * COIN * (int64_t)consensus.nSubsidyHalvingInterval == MAX_MONEY);
-        consensus.vMinPeerProtoVersionFloors = {{0, 70017}, {consensus.nS6bHeight, 70018}};
+        consensus.vMinPeerProtoVersionFloors = {{0, 70017}, {consensus.nS6bHeight, 70019}};
         consensus.vDeployments[Consensus::DEPLOYMENT_TESTDUMMY].bit = 28;
         consensus.vDeployments[Consensus::DEPLOYMENT_TESTDUMMY].nStartTime = Consensus::BIP9Deployment::NEVER_ACTIVE;
         consensus.vDeployments[Consensus::DEPLOYMENT_TESTDUMMY].nTimeout = Consensus::BIP9Deployment::NO_TIMEOUT;
@@ -505,6 +505,52 @@ public:
                 {739357, uint256S("0x000000030ed41167ab0ea66e25a1a32ded4cae6297ae47812205d14ceb97c110")},
                 {741773, uint256S("0x000000050a8dc4e40f0ea88244f4c19e7d23b8e8acf7c55ec031b540e58da809")},
                 {744278, uint256S("0x00000000fdbd9b735140b274e0e2fd616ef8efedbc6edf14f764aef20c739dd9")},
+                {746803, uint256S("0x00000008c1268575a7d0b666ca4530bb738fee1846d9d6b5ce4b93e146006b1a")},
+                {749370, uint256S("0x00000000fda8333e5b725c30b650b9c07969440bc6f0bc76e476ceda5b7c8b99")},
+                {750652, uint256S("0x000000012263cf808b41886928602aa4aba67934eda1dfc261f361345e726995")},
+                {752361, uint256S("0x00000001e7f9d082b9a3844e08d1b74f912d3f4bc9461440826d870150b4db6c")},
+                {755778, uint256S("0x00000000058503f7ad0e9944cb8fc9db3357a7c35e3a167a563199f1ed0565d5")},
+                {758526, uint256S("0x0000000044c319b8c340029d4a88011ea7555488e830fb117446b62e9ad6b165")},
+                {761863, uint256S("0x000000043a69373de257e1b195e0399625da5fa85b069884116db5f782619296")},
+                {764038, uint256S("0x0000000452d402de399905cc1b1fdf8de1730b5d9acca06abcee9d0820dfa216")},
+                {767731, uint256S("0x00000000f26e30be77e144cdaa57b08d62bec8444280f7d22fe3187b4950705f")},
+                {769770, uint256S("0x0000000399523f849834905ff236f07417d4c6612b262350aec94df35447d7ce")},
+                {773240, uint256S("0x00000003d50af4ce5b60dad711396704d14b217012df5f76763ad7d8bfe3905d")},
+                {775863, uint256S("0x00000004a2e85fe335e13fcb212040428beb90767fc106da83a9f8e0d19da313")},
+                {777241, uint256S("0x0000000016ae8a86fcd72abbfb6b1bece099d11a5fa5813052ca45258c77a788")},
+                {780842, uint256S("0x00000000a89c8cc5d6bdaa42acdf1fe344d1a43585f4fccc8ddd1590ee9f9d1f")},
+                {782930, uint256S("0x00000001247ec6cc396ae42b3eee5784141295a5393a8f309714d731ed52e223")},
+                {785665, uint256S("0x0000000331e60b891e725522a93d91f4333b2d5b64814fbec75d28b168864ded")},
+                {788707, uint256S("0x000000061df35868c42ac9bca1f8ee0ea6a866ae9313a10e6775524586097b4b")},
+                {790198, uint256S("0x000000081642e56499f15df3d7f9771204b4885436a2c69e2414d3ab66b5c363")},
+                {791721, uint256S("0x00000001d8428d3ecd0a8b479fb6f8293567aaad0bf9f7e82dc1a6ef23cb6b82")},
+                {793108, uint256S("0x00000005a234ba6b464d0f3e286e1a79523edf07c2ecc9bac861b106edb1c31f")},
+                {795274, uint256S("0x000000037dc72a7e7d28c5c1d90b5486e7e2406c13acb366b4573527f77d0a9e")},
+                {798214, uint256S("0x00000000bedd2298832bff8b6815ca20c2f1a64fc097665c0685c93d272448ff")},
+                {799705, uint256S("0x0000000189ec304e40e4d1cb5b4be59720b9e65998490eb3327e49e4dbf99335")},
+                {802012, uint256S("0x00000001d88175d4b83ccdf0ab5610cd5e6eb0ea2fe19f9cd128187b033196ee")},
+                {805265, uint256S("0x000000019358f73fd8e91d92de1d4998d5fdb967269d694e63870593528dd448")},
+                {806847, uint256S("0x00000004dd2b73fbe9ca4e905ed6ef47a04887afe8e031d523695de67f4b38bd")},
+                {809602, uint256S("0x0000000379907c93e7ad4c1bacf83eaa11b54fd76b17bd8a9c6cf605784d8382")},
+                {811061, uint256S("0x000000031b1c870c7104544871b1751a4c8563fa8e5a9bacbbbc444a21220790")},
+                {814457, uint256S("0x000000009dc921ed12771f834ec8302a512170039bce101a20b4880d7e8123bd")},
+                {817680, uint256S("0x000000019ee7da7d1d97e4fb2a9a08cb68a117bad6b83383b9bd0e2ed4106f49")},
+                {821326, uint256S("0x00000002f56b38ebc509edb598c365ed46e3565b5f7a0017c4df116f8510efd8")},
+                {823446, uint256S("0x000000041ca5f3cfbbc49cbc2260a0babe30fa3b64d97af08346ea0b6b7b6cd0")},
+                {825786, uint256S("0x00000000e98bdaa7cc278788d581acc45b316218cba6f480ec8c9e0718411e0c")},
+                {827158, uint256S("0x00000001a04eacdf15c5b62cc2b1770710f6a72069588ce2e78b9e27f90a5330")},
+                {829281, uint256S("0x0000000256e19477818803e36167f3e2d77c55b003530e579afebd3620ee9e98")},
+                {833009, uint256S("0x00000002a7b618be284f49552668748944fc0c9cf80c1d58a1735b51f781cd1c")},
+                {835650, uint256S("0x00000004a4a573a79e21cbbd2fd80d8305cbb336fcc7ba08c782381ed9d08fd9")},
+                {838552, uint256S("0x000000045fcfc31f66de3a73ea040ff54831f53641a142b159cf63632587092e")},
+                {840000, uint256S("0x000000000b4c4f740de46f07bf228043a99c5c344e230d2d4fdd3ff2584aacd6")},
+                {840010, uint256S("0x000000031c1c3b8017518e42e229583dc15ea943059435a8ae65431a8768a0bb")},
+                {841662, uint256S("0x00000004ace3683237338a215ea2e050d09c539993add3b4a52417c3c24ee3ed")},
+                {844973, uint256S("0x000000052bb163231fa9dfead3bcf9bb3ae1038c77cc0ca8fb1b11b41cd50675")},
+                {848085, uint256S("0x00000001287097bbebf1dd9d93d98ee2dd2d1ff407ca056ea4aa05999a3d7b03")},
+                {849784, uint256S("0x00000006452c2da7e9650b71ec3dc36035cf201ce080c785d0604e3817b7af37")},
+                {851043, uint256S("0x000000004d4f7098a74f30d2a62b5f04d380d002eee30b24595b5ae28f2e4402")},
+                {854227, uint256S("0x00000001cc50c796429e9be4ec06579594a6875589f44f1ef36a4e61a9a4d72b")},
             }
         };
         chainTxData = ChainTxData{
@@ -550,8 +596,8 @@ public:
         assert(consensus.nS6bHeight == 8400);
         assert(consensus.vS6bSubsidyPhases.back().nStartHeight == 2345875);
         // Peer-protocol-version floor schedule (height -> min version): 70017
-        // MWEB-capable baseline from genesis, 70018 from the transition height.
-        consensus.vMinPeerProtoVersionFloors = {{0, 70017}, {consensus.nS6bHeight, 70018}};
+        // MWEB-capable baseline from genesis, 70019 from the transition height.
+        consensus.vMinPeerProtoVersionFloors = {{0, 70017}, {consensus.nS6bHeight, 70019}};
         consensus.vDeployments[Consensus::DEPLOYMENT_TESTDUMMY].bit = 28;
         consensus.vDeployments[Consensus::DEPLOYMENT_TESTDUMMY].nStartTime = Consensus::BIP9Deployment::NEVER_ACTIVE;
         consensus.vDeployments[Consensus::DEPLOYMENT_TESTDUMMY].nTimeout = Consensus::BIP9Deployment::NO_TIMEOUT;
@@ -654,8 +700,8 @@ public:
         assert(consensus.nS6bHeight == 840);
         assert(consensus.vS6bSubsidyPhases.back().nStartHeight == 234587);
         // Peer-protocol-version floor schedule (height -> min version): 70017
-        // MWEB-capable baseline from genesis, 70018 from the transition height.
-        consensus.vMinPeerProtoVersionFloors = {{0, 70017}, {consensus.nS6bHeight, 70018}};
+        // MWEB-capable baseline from genesis, 70019 from the transition height.
+        consensus.vMinPeerProtoVersionFloors = {{0, 70017}, {consensus.nS6bHeight, 70019}};
         consensus.nPowTargetTimespan = 33 * 60 * 60; // 33hour
         consensus.nPowTargetSpacing = 60; // match mainnet spacing (regtest convention)
         consensus.fPowAllowMinDifficultyBlocks = true;
@@ -749,6 +795,15 @@ public:
 
 void CRegTestParams::UpdateActivationParametersFromArgs(const ArgsManager& args)
 {
+    if (args.GetBoolArg("-disables6b", false)) {
+        // The rules before the transition, at every height: the halving schedule, the
+        // historical signature hash, and no protocol-version floor for it.
+        LogPrintf("Height-840,000 transition rules disabled for testing\n");
+        consensus.nS6bHeight = std::numeric_limits<int>::max();
+        consensus.vS6bSubsidyPhases = {{consensus.nS6bHeight, 0}};
+        consensus.vMinPeerProtoVersionFloors = {{0, 70017}};
+    }
+
     if (args.IsArgSet("-segwitheight")) {
         int64_t height = args.GetArg("-segwitheight", consensus.SegwitHeight);
         if (height < -1 || height >= std::numeric_limits<int>::max()) {
@@ -842,8 +897,8 @@ public:
         assert(consensus.nS6bHeight == 840);
         assert(consensus.vS6bSubsidyPhases.back().nStartHeight == 234587);
         // Peer-protocol-version floor schedule (height -> min version): 70017
-        // MWEB-capable baseline from genesis, 70018 from the transition height.
-        consensus.vMinPeerProtoVersionFloors = {{0, 70017}, {consensus.nS6bHeight, 70018}};
+        // MWEB-capable baseline from genesis, 70019 from the transition height.
+        consensus.vMinPeerProtoVersionFloors = {{0, 70017}, {consensus.nS6bHeight, 70019}};
         consensus.vDeployments[Consensus::DEPLOYMENT_TESTDUMMY].bit = 28;
         consensus.vDeployments[Consensus::DEPLOYMENT_TESTDUMMY].nStartTime = Consensus::BIP9Deployment::NEVER_ACTIVE;
         consensus.vDeployments[Consensus::DEPLOYMENT_TESTDUMMY].nTimeout = Consensus::BIP9Deployment::NO_TIMEOUT;

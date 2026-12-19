@@ -7,6 +7,7 @@
 #define BITCOIN_NET_PROCESSING_H
 
 #include <consensus/params.h>
+#include <atomic>
 #include <net.h>
 #include <sync.h>
 #include <txrequest.h>
@@ -141,6 +142,10 @@ private:
     ChainstateManager& m_chainman;
     CTxMemPool& m_mempool;
     TxRequestTracker m_txrequest GUARDED_BY(::cs_main);
+    /** False only while m_txrequest is known to be empty. Written only with cs_main held
+     *  (set before any announcement is added, cleared after observing Size() == 0), so a
+     *  lock-free read of false means the tracker had nothing to forget. */
+    std::atomic<bool> m_txrequest_maybe_nonempty{false};
 
     int64_t m_stale_tip_check_time; //!< Next time to check for stale tip
 };

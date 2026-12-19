@@ -18,6 +18,96 @@ corresponds to the Litecoin `v0.21.4` base.
 
 ---
 
+## 1.2.1 (`v1.2.1`)
+
+> **Status: stable release.** `v1.2.1` is a maintenance release of the 1.2 line, the
+> first published from this repository. The consensus rules are those of 1.2.0.
+> Upgrading from 1.2.0 or from a 1.2.0 pre-release is a binary replacement: the data
+> directory is opened as it is, without a reindex. A data directory that Rincoin Core
+> 1.1.0 used past block 840,000 is switched to the 1.2 chain at the first start (see
+> below); the [migration guide](migration-to-community-chain.md) describes what carries
+> over and what to check.
+>
+> Please report problems at <https://github.com/Rin-coin/rincoin/issues>.
+
+Changes since `v1.2.0`:
+
+- **A node that ran other software past the transition height gets onto the 1.2 chain
+  by itself.** When a data directory was used from height 840,000 on by software with
+  other rules for that height (a 1.0.x release with the previous subsidy schedule, or
+  another implementation), that software connected its own blocks there, and when it
+  saw the blocks of the 1.2 chain it recorded them as invalid. 1.2.0 opened such a data
+  directory as it was and stayed on the other chain whenever it had seen the 1.2 chain
+  (the remedy was `-reindex`, or `invalidateblock` and `reconsiderblock`). At its first
+  start, 1.2.1 now judges again everything such software did from the transition
+  height: it disconnects the active chain from the lowest block that such software
+  connected, forgets the invalidity that such software found there, and lets the node
+  choose its chain again under the 1.2 rules, which takes the 1.2 chain. Blocks are not
+  downloaded again where they are on disk. The same holds for a 1.1.0 node with a block
+  840,000 stored, and for `-reindex-chainstate`.
+
+  The node tells such blocks apart by the client version that every block index entry
+  on disk records for the software that wrote it: entries from the transition height
+  on that were written by a client version below 1.2.0 are judged again. A node that
+  has only run 1.2.0 or later from the transition height on does nothing at start, also
+  when it upgrades from 1.2.0 after the height. The work happens once; the entries are
+  then written again by 1.2.1. A pruned node that no longer has the blocks to
+  disconnect stops at start and asks for `-reindex`. (Software of another
+  implementation that reported a client version of 1.2.0 or higher would be taken for
+  a release with these rules; the implementations known today report lower versions.)
+
+- **Peers of the 1.1.0 releases are disconnected from the transition height.** The
+  minimum peer protocol version from height 840,000 rises from `70018` to `70019`, the
+  version of the 1.2 line. The 1.1.0 releases advertise `70018` and follow other rules
+  from that height, so a 1.2.1 node past the transition no longer keeps connections to
+  them. Below the transition height nothing changes (`70017`), and the same holds on
+  the test networks from their transition heights.
+
+- **The user agent is `/RincoinCore:1.2.1/`.** The node announces itself to peers (and
+  in `getnetworkinfo`) under the name `RincoinCore` again; 1.2.0 used
+  `RincoinCommunityCore`. The name is informational and has no effect on connections
+  or consensus. Software that recognizes a Rincoin node by this string should accept
+  both names. The 1.1.0 releases that use the same name are told apart by their
+  version and by protocol version `70018`.
+
+- **Faster sync, reindex and startup.** A node computes the RinHash of a header once
+  instead of six to ten times, uses the SIMD code of the processor for it, and loads the
+  block index in parallel. On the test machine (two 64-core processors, mainnet to block
+  `856,391`) a start went from 226 s to about 20 s, `-reindex-chainstate` from about 44
+  minutes to under 5, and block download from about 300 to about 810 blocks per second.
+  Which implementation is used is in `debug.log` (`RinHash: using ...`).
+
+- **RinHash on processors without AVX2.** The SSSE3 code computed wrong hashes and was
+  also chosen on processors that only have SSE2. It is fixed, and before the first hash
+  the node compares the implementation chosen for the processor with the reference code;
+  if they differ, it uses the reference code and shows a warning.
+
+- **More checks of difficulty and proof of work.** The node checks the difficulty of every
+  header it keeps from a batch of headers, checks it again before it stores a block, and
+  checks the proof of work of every entry when it loads the block index. An entry that
+  fails stops the start with the advice to run with `-reindex`. The rules for valid
+  blocks are the same as in 1.2.0.
+
+- **Release binaries report their version.** The Linux binaries of 1.2.0 report
+  `v1.2.0.0-unk` instead of `v1.2.0`: the image they were built in had no git, so the
+  build could not read the tag. The images now have git, and `contrib/build_release.sh`
+  tags each builder image with a hash of its recipe, so that a changed recipe always
+  gets a fresh image instead of an older one left behind on the build machine. A build
+  of a tag reports the tag (`v1.2.1`), any other build its commit
+  (`v1.2.1.0-<commit>`). A local build from a linked git worktree now reports its
+  commit as well.
+
+- **Checkpoints.** Mainnet checkpoints now run to block `854,227`, 46 entries further
+  than in 1.2.0, generated with `contrib/devtools/generate_checkpoints.py`. They include
+  block `840,000` and block `840,010`, where the chains split.
+
+- Tests: `feature_s6b_foreign_upgrade.py` and the regtest-only debug option
+  `-disables6b`, which makes a node apply the rules from before the transition at
+  every height and write its block index as 1.1.0 does, to emulate older software in
+  upgrade tests.
+
+---
+
 ## 1.2.0 (`v1.2.0`)
 
 > **Status: stable release.** `v1.2.0` is the release of Rincoin Community Core for the

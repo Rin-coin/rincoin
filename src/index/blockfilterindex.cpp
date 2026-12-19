@@ -232,7 +232,9 @@ bool BlockFilterIndex::WriteBlock(const CBlock& block, const CBlockIndex* pindex
         prev_header = read_out.second.header;
     }
 
-    BlockFilter filter(m_filter_type, block, block_undo);
+    // The block is pindex's block (BlockConnected / ReadBlockFromDisk(pindex)); take its hash
+    // from the index instead of recomputing RinHash, unless the header differs.
+    BlockFilter filter(m_filter_type, block, block_undo, HeaderMatchesIndex(block, *pindex) ? pindex->GetBlockHash() : block.GetHash());
 
     size_t bytes_written = WriteFilterToDisk(m_next_filter_pos, filter);
     if (bytes_written == 0) return false;

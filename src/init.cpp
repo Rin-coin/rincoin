@@ -11,6 +11,8 @@
 
 #include <init.h>
 
+#include <crypto/rinhash.h>
+
 #include <addrman.h>
 #include <amount.h>
 #include <banman.h>
@@ -1281,6 +1283,10 @@ bool AppInitSanityChecks()
     // Initialize elliptic curve code
     std::string sha256_algo = SHA256AutoDetect();
     LogPrintf("Using the '%s' SHA256 implementation\n", sha256_algo);
+    LogPrintf("RinHash: using the %s Argon2 implementation\n", RinHashImplementation());
+    if (RinHashSelfTestFailed()) {
+        InitWarning(_("The optimized RinHash implementation for this CPU failed its self-test, so the slower reference implementation is used. Please report this, with the CPU model, to the developers."));
+    }
     RandomInit();
     ECC_Start();
     globalVerifyHandle.reset(new ECCVerifyHandle());
@@ -1473,7 +1479,7 @@ bool AppInitMain(const util::Ref& context, NodeContext& node, interfaces::BlockA
     // sanitize comments per BIP-0014, format user agent and check total size
     std::vector<std::string> uacomments;
     // Rincoin: a pre-release build identifies itself in the P2P-visible
-    // subversion string (e.g. "/RincoinCommunityCore:1.2.0(beta.1)/") so that it
+    // subversion string (e.g. "/RincoinCore:1.2.1(beta.1)/") so that it
     // is recognizable in getpeerinfo and logs. Release builds add nothing.
     if (!CLIENT_VERSION_IS_RELEASE && !CLIENT_DEV_LABEL.empty()) {
         uacomments.push_back(CLIENT_DEV_LABEL);
@@ -1662,6 +1668,10 @@ bool AppInitMain(const util::Ref& context, NodeContext& node, interfaces::BlockA
                 // fails if it's still open from the previous loop. Close it first:
                 pblocktree.reset();
                 pblocktree.reset(new CBlockTreeDB(nBlockTreeDBCache, false, fReset));
+                if (chainparams.NetworkIDString() == CBaseChainParams::REGTEST && args.GetBoolArg("-disables6b", false)) {
+                    // Block index entries as a release without the transition rules (1.1.0) writes them.
+                    pblocktree->SetEntryClientVersion(1010000);
+                }
 
                 if (fReset) {
                     pblocktree->WriteReindexing(true);
@@ -1774,6 +1784,15 @@ bool AppInitMain(const util::Ref& context, NodeContext& node, interfaces::BlockA
                         strLoadError = _(
                             "Unable to rewind the database to a pre-fork state. "
                             "You will need to redownload the blockchain");
+                        failed_rewind = true;
+                        break; // out of the per-chainstate loop
+                    }
+                    // Blocks from the height-840,000 transition onward that software with other
+                    // rules for it connected or rejected in this data directory are judged again.
+                    if (!chainstate->RevalidateS6bBlocks(chainparams)) {
+                        strLoadError = _(
+                            "Unable to disconnect the blocks that software with other rules for the height-840,000 transition connected. "
+                            "You will need to rebuild the database using -reindex");
                         failed_rewind = true;
                         break; // out of the per-chainstate loop
                     }

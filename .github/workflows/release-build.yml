@@ -22,8 +22,15 @@ on:
         default: ''
         type: string
 
+# Build jobs only read the repository. The publish job, which attaches the files to the
+# draft release, is the only one that gets contents: write.
 permissions:
-  contents: write
+  contents: read
+
+# One release run per tag or branch at a time, so two runs never edit the same draft.
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
 
 jobs:
   build:
@@ -57,9 +64,10 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v6
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           fetch-depth: 0
+          persist-credentials: false
 
       - name: Install prerequisites
         run: |
@@ -80,13 +88,26 @@ jobs:
 
       - name: Resolve build tag
         id: vars
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
         run: |
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ] && [ -n "${{ inputs.tag }}" ]; then
-            TAG="${{ inputs.tag }}"
-          elif [[ "$GITHUB_REF" == refs/tags/v* ]]; then
-            TAG="${GITHUB_REF#refs/tags/}"
-          else
-            TAG=""
+          REF_TAG=""
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            REF_TAG="${GITHUB_REF#refs/tags/}"
+          fi
+          TAG="$REF_TAG"
+          if [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ] && [ -n "$INPUT_TAG" ]; then
+            # The build always uses the checked-out commit, so a run on a tag must not
+            # label its files with another tag.
+            if [ -n "$REF_TAG" ] && [ "$INPUT_TAG" != "$REF_TAG" ]; then
+              echo "::error::Input tag $INPUT_TAG differs from the tag of this run ($REF_TAG)."
+              exit 1
+            fi
+            TAG="$INPUT_TAG"
+          fi
+          if [ -n "$TAG" ] && ! [[ "$TAG" =~ ^v[0-9][0-9A-Za-z.-]*$ ]]; then
+            echo "::error::Not a release tag name: $TAG"
+            exit 1
           fi
           VERSION="${TAG#v}"
           echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
@@ -98,7 +119,7 @@ jobs:
       # package or its version changes, and keep one cache per target because
       # each host triplet builds its own set.
       - name: Cache depends
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: .build-cache
           key: depends-${{ matrix.target }}-${{ hashFiles('depends/packages/**', 'depends/Makefile', 'depends/funcs.mk') }}
@@ -117,7 +138,7 @@ jobs:
           ./contrib/build_release.sh "${ARGS[@]}"
 
       - name: Upload ${{ matrix.target }} artifact
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: rincoin-${{ steps.vars.outputs.label }}-${{ matrix.target }}
           path: |
@@ -131,12 +152,13 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # macos-13 (x86_64) runners are no longer available on GitHub Actions.
-          # Uncomment when/if Intel runner support is restored.
-          # - runner: macos-13
-          #   arch: x86_64
-          #   tarball_suffix: x86_64-apple-darwin
-          - runner: macos-14
+          # The binaries need at least the macOS of the runner: the Homebrew
+          # libraries they link are built for it. So the runner is pinned, never
+          # macos-latest, and a change here is a release-notes item.
+          #
+          # No x86_64 build: Homebrew no longer ships Intel bottles for most of
+          # these dependencies, so an Intel runner would compile them from source.
+          - runner: macos-15
             arch: arm64
             tarball_suffix: arm64-apple-darwin
 
@@ -144,19 +166,33 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v6
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           fetch-depth: 0
+          persist-credentials: false
 
       - name: Resolve build tag
         id: vars
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
         run: |
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ] && [ -n "${{ inputs.tag }}" ]; then
-            TAG="${{ inputs.tag }}"
-          elif [[ "$GITHUB_REF" == refs/tags/v* ]]; then
-            TAG="${GITHUB_REF#refs/tags/}"
-          else
-            TAG=""
+          REF_TAG=""
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            REF_TAG="${GITHUB_REF#refs/tags/}"
+          fi
+          TAG="$REF_TAG"
+          if [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ] && [ -n "$INPUT_TAG" ]; then
+            # The build always uses the checked-out commit, so a run on a tag must not
+            # label its files with another tag.
+            if [ -n "$REF_TAG" ] && [ "$INPUT_TAG" != "$REF_TAG" ]; then
+              echo "::error::Input tag $INPUT_TAG differs from the tag of this run ($REF_TAG)."
+              exit 1
+            fi
+            TAG="$INPUT_TAG"
+          fi
+          if [ -n "$TAG" ] && ! [[ "$TAG" =~ ^v[0-9][0-9A-Za-z.-]*$ ]]; then
+            echo "::error::Not a release tag name: $TAG"
+            exit 1
           fi
           VERSION="${TAG#v}"
           echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
@@ -246,7 +282,7 @@ jobs:
           tar czf "rincoin-${VERSION}-${SUFFIX}.tar.gz" "${DIR}/"
 
       - name: Upload artifact
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: rincoin-${{ steps.vars.outputs.label }}-macos-${{ matrix.arch }}
           path: |
@@ -263,17 +299,32 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - name: Checkout
-        uses: actions/checkout@v6
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
 
       - name: Resolve build tag
         id: vars
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
         run: |
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ] && [ -n "${{ inputs.tag }}" ]; then
-            TAG="${{ inputs.tag }}"
-          elif [[ "$GITHUB_REF" == refs/tags/v* ]]; then
-            TAG="${GITHUB_REF#refs/tags/}"
-          else
-            TAG=""
+          REF_TAG=""
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            REF_TAG="${GITHUB_REF#refs/tags/}"
+          fi
+          TAG="$REF_TAG"
+          if [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ] && [ -n "$INPUT_TAG" ]; then
+            # The build always uses the checked-out commit, so a run on a tag must not
+            # label its files with another tag.
+            if [ -n "$REF_TAG" ] && [ "$INPUT_TAG" != "$REF_TAG" ]; then
+              echo "::error::Input tag $INPUT_TAG differs from the tag of this run ($REF_TAG)."
+              exit 1
+            fi
+            TAG="$INPUT_TAG"
+          fi
+          if [ -n "$TAG" ] && ! [[ "$TAG" =~ ^v[0-9][0-9A-Za-z.-]*$ ]]; then
+            echo "::error::Not a release tag name: $TAG"
+            exit 1
           fi
           VERSION="${TAG#v}"
           echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
@@ -281,7 +332,7 @@ jobs:
           echo "label=${TAG:-local}" >> "$GITHUB_OUTPUT"
 
       - name: Download every build artifact
-        uses: actions/download-artifact@v6
+        uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6.0.0
         with:
           pattern: rincoin-${{ steps.vars.outputs.label }}-*
           path: downloaded
@@ -332,24 +383,79 @@ jobs:
           cat "$OUT/README.txt"
 
       - name: Upload the combined release artifact
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: rincoin-${{ steps.vars.outputs.label }}-release
           path: release/
           if-no-files-found: error
 
-      - name: Publish GitHub Release assets
-        if: startsWith(github.ref, 'refs/tags/v')
-        uses: softprops/action-gh-release@v3
+  publish:
+    name: Attach to the draft release
+    needs: collect
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - name: Resolve tag
+        id: vars
+        run: |
+          TAG="${GITHUB_REF#refs/tags/}"
+          if ! [[ "$TAG" =~ ^v[0-9][0-9A-Za-z.-]*$ ]]; then
+            echo "::error::Not a release tag name: $TAG"
+            exit 1
+          fi
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+
+      - name: Download the combined release artifact
+        uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6.0.0
+        with:
+          name: rincoin-${{ steps.vars.outputs.tag }}-release
+          path: release
+
+      # A published release is never changed by a build: a rerun fails here, and a fix
+      # needs a new version. An existing draft is emptied first: a rebuild writes a new
+      # SHA256SUMS.txt, so a signature already on the draft would no longer match it,
+      # and files from the earlier build must not stay next to the new ones.
+      - name: Refuse a published release, empty an existing draft
+        env:
+          TAG: ${{ steps.vars.outputs.tag }}
+        run: |
+          gh api --paginate "repos/${GH_REPO}/releases?per_page=100" \
+            --jq ".[] | select(.tag_name == \"${TAG}\") | {id, draft, assets: [.assets[] | {id, name}]}" \
+            > existing.json
+          count=$(jq -s length existing.json)
+          if [ "$count" -eq 0 ]; then
+            echo "No release for ${TAG} yet; the next step creates a draft."
+            exit 0
+          fi
+          if [ "$count" -gt 1 ]; then
+            echo "::error::${count} releases use the tag ${TAG}; delete the extra drafts first."
+            exit 1
+          fi
+          if [ "$(jq -r .draft existing.json)" != "true" ]; then
+            echo "::error::Release ${TAG} is already published; a build does not change it."
+            exit 1
+          fi
+          jq -r '.assets[] | "\(.id) \(.name)"' existing.json | while read -r id name; do
+            echo "::warning::Removing ${name} from the draft release ${TAG}"
+            gh api -X DELETE "repos/${GH_REPO}/releases/assets/${id}"
+          done
+
+      - name: Attach the files to the draft release
+        uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
         with:
           tag_name: ${{ steps.vars.outputs.tag }}
-          # A tag with a pre-release suffix after a dash (v1.2.0-beta.1) becomes a draft
-          # pre-release that never replaces the latest stable release; a maintainer checks the
-          # archives and publishes it. Other tags, release candidates (v1.2.0rc1) included, are
-          # normal releases, and a release published by hand before the build keeps its state.
+          # Every tag ends as a draft release. A maintainer checks the archives, signs
+          # SHA256SUMS.txt offline, uploads SHA256SUMS.txt.asc and then publishes the
+          # release (see doc/build-rincoin-release.md). A tag with a suffix after a dash
+          # (v1.2.0-beta.1) is a pre-release and never becomes the latest release.
           prerelease: ${{ contains(steps.vars.outputs.tag, '-') }}
-          draft: ${{ contains(steps.vars.outputs.tag, '-') }}
-          make_latest: ${{ contains(steps.vars.outputs.tag, '-') && 'false' || 'true' }}
+          draft: true
+          fail_on_unmatched_files: true
           files: |
             release/*/tarballs/*
             release/*/README.txt

@@ -856,6 +856,7 @@ void PeerManager::AddTxAnnouncement(const CNode& node, const GenTxid& gtxid, std
     const bool overloaded = !node.HasPermission(PF_RELAY) &&
         m_txrequest.CountInFlight(nodeid) >= MAX_PEER_TX_REQUEST_IN_FLIGHT;
     if (overloaded) delay += OVERLOADED_PEER_TX_DELAY;
+    m_txrequest_maybe_nonempty.store(true, std::memory_order_release);
     m_txrequest.ReceivedInv(nodeid, gtxid, preferred, current_time + delay);
 }
 
@@ -1326,12 +1327,21 @@ void PeerManager::BlockConnected(const std::shared_ptr<const CBlock>& pblock, co
             }
         }
     }
-    {
+    // Taking cs_main here made the scheduler thread wait for every ActivateBestChain step
+    // during initial sync and reindex, and ActivateBestChain then waited for the queue to
+    // drain (LimitValidationInterfaceQueue). The flag is set and cleared only under cs_main,
+    // and m_txrequest is only touched under cs_main. When the flag reads false, the tracker
+    // held no announcement at the last cs_main section. An announcement added concurrently
+    // (its AlreadyHaveTx() check ran before the insertions above) may then stay in the
+    // tracker for a transaction of this block; SendMessages() checks AlreadyHaveTx() again
+    // before requesting and forgets it there, so it is never requested.
+    if (m_txrequest_maybe_nonempty.load(std::memory_order_acquire)) {
         LOCK(cs_main);
         for (const auto& ptx : pblock->vtx) {
             m_txrequest.ForgetTxHash(ptx->GetHash());
             m_txrequest.ForgetTxHash(ptx->GetWitnessHash());
         }
+        if (m_txrequest.Size() == 0) m_txrequest_maybe_nonempty.store(false, std::memory_order_release);
     }
 }
 
@@ -1453,6 +1463,10 @@ void PeerManager::UpdatedBlockTip(const CBlockIndex *pindexNew, const CBlockInde
  */
 void PeerManager::BlockChecked(const CBlock& block, const BlockValidationState& state) {
     LOCK(cs_main);
+
+    // Everything below acts only on blocks with an entry in mapBlockSource. With no
+    // entries (reindex, import, blocks connected from disk) skip the RinHash of the block.
+    if (mapBlockSource.empty()) return;
 
     const uint256 hash(block.GetHash());
     std::map<uint256, std::pair<NodeId, bool>>::iterator it = mapBlockSource.find(hash);
@@ -2198,10 +2212,10 @@ void PeerManager::ProcessHeadersMessage(CNode& pfrom, const std::vector<CBlockHe
         PrecomputeHeaderHashes(headers, precomputed_hashes, precomputed_pow_hashes);
         auto t_precompute_end = std::chrono::steady_clock::now();
         int64_t precompute_us = std::chrono::duration_cast<std::chrono::microseconds>(t_precompute_end - t_precompute).count();
-        LogPrint(BCLog::BENCH, "HEADERSYNC-PERF: precompute=%d hdrs, %lldus (%lldus/hdr) using %u threads\n",
+        LogPrint(BCLog::BENCH, "HEADERSYNC-PERF: precompute=%d hdrs, %lldus (%lldus/hdr) using up to %u threads\n",
                   (int)headers.size(), precompute_us,
                   (headers.size() > 0 ? precompute_us / (int64_t)headers.size() : 0),
-                  std::max(1u, (unsigned int)std::thread::hardware_concurrency()));
+                  std::min(16u, std::max(1u, (unsigned int)std::thread::hardware_concurrency())));
     }
 
     {

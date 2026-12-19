@@ -5,6 +5,12 @@
 
 #include <validation.h>
 
+#include <util/parallel_for.h>
+#include <util/syncperf.h>
+#ifdef ENABLE_SYNC_PERF
+#include <crypto/rinhash.h>
+#endif
+
 #include <arith_uint256.h>
 #include <chain.h>
 #include <chainparams.h>
@@ -1299,7 +1305,7 @@ static bool WriteBlockToDisk(const CBlock& block, FlatFilePos& pos, const CMessa
     return true;
 }
 
-bool ReadBlockFromDisk(CBlock& block, const FlatFilePos& pos, const Consensus::Params& consensusParams)
+bool ReadBlockFromDisk(CBlock& block, const FlatFilePos& pos, const Consensus::Params& consensusParams, bool check_pow)
 {
     block.SetNull();
 
@@ -1317,7 +1323,7 @@ bool ReadBlockFromDisk(CBlock& block, const FlatFilePos& pos, const Consensus::P
     }
 
     // Check the header
-    if (!CheckProofOfWork(block.GetPoWHash(), block.nBits, consensusParams))
+    if (check_pow && !CheckProofOfWork(block.GetPoWHash(), block.nBits, consensusParams))
         return error("ReadBlockFromDisk: Errors in block header at %s", pos.ToString());
 
     // Signet only: check block solution
@@ -1328,6 +1334,17 @@ bool ReadBlockFromDisk(CBlock& block, const FlatFilePos& pos, const Consensus::P
     return true;
 }
 
+bool HeaderMatchesIndex(const CBlockHeader& header, const CBlockIndex& index)
+{
+    const uint256 prev = index.pprev ? index.pprev->GetBlockHash() : uint256();
+    return header.nVersion == index.nVersion &&
+           header.hashPrevBlock == prev &&
+           header.hashMerkleRoot == index.hashMerkleRoot &&
+           header.nTime == index.nTime &&
+           header.nBits == index.nBits &&
+           header.nNonce == index.nNonce;
+}
+
 bool ReadBlockFromDisk(CBlock& block, const CBlockIndex* pindex, const Consensus::Params& consensusParams)
 {
     FlatFilePos blockPos;
@@ -1336,10 +1353,12 @@ bool ReadBlockFromDisk(CBlock& block, const CBlockIndex* pindex, const Consensus
         blockPos = pindex->GetBlockPos();
     }
 
-    if (!ReadBlockFromDisk(block, blockPos, consensusParams))
+    // Read without the per-read proof-of-work recomputation: comparing the header with
+    // the index entry gives the same guarantee (see HeaderMatchesIndex).
+    if (!ReadBlockFromDisk(block, blockPos, consensusParams, /*check_pow=*/false))
         return false;
-    if (block.GetHash() != pindex->GetBlockHash())
-        return error("ReadBlockFromDisk(CBlock&, CBlockIndex*): GetHash() doesn't match index for %s at %s",
+    if (!HeaderMatchesIndex(block, *pindex))
+        return error("ReadBlockFromDisk(CBlock&, CBlockIndex*): block header doesn't match index for %s at %s",
                 pindex->ToString(), pindex->GetBlockPos().ToString());
     return true;
 }
@@ -2177,7 +2196,8 @@ bool CChainState::ConnectBlock(const CBlock& block, BlockValidationState& state,
 {
     AssertLockHeld(cs_main);
     assert(pindex);
-    assert(*pindex->phashBlock == block.GetHash());
+    // Equivalent to *pindex->phashBlock == block.GetHash() without the memory-hard hash.
+    assert(HeaderMatchesIndex(block, *pindex));
     int64_t nTimeStart = GetTimeMicros();
 
     // Check it again in case a previous version let a bad block in
@@ -2193,7 +2213,9 @@ bool CChainState::ConnectBlock(const CBlock& block, BlockValidationState& state,
     // is enforced in ContextualCheckBlockHeader(); we wouldn't want to
     // re-enforce that rule here (at least until we make it impossible for
     // GetAdjustedTime() to go backward).
-    if (!CheckBlock(block, state, chainparams.GetConsensus(), !fJustCheck, !fJustCheck)) {
+    // The proof of work is not recomputed: the header matches pindex (asserted above),
+    // whose proof of work was checked when the entry was created or loaded.
+    if (!CheckBlock(block, state, chainparams.GetConsensus(), /*fCheckPOW=*/false, !fJustCheck)) {
         if (state.GetResult() == BlockValidationResult::BLOCK_MUTATED) {
             // We don't write down blocks to disk if they may have been
             // corrupted, so this should be impossible unless we're having hardware
@@ -2211,7 +2233,7 @@ bool CChainState::ConnectBlock(const CBlock& block, BlockValidationState& state,
 
     // Special case for the genesis block, skipping connection of its transactions
     // (its coinbase is unspendable)
-    if (block.GetHash() == chainparams.GetConsensus().hashGenesisBlock) {
+    if (pindex->GetBlockHash() == chainparams.GetConsensus().hashGenesisBlock) {
         if (!fJustCheck)
             view.SetBestBlock(pindex->GetBlockHash());
         return true;
@@ -2839,6 +2861,55 @@ static int64_t nTimeConnectTotal = 0;
 static int64_t nTimeFlush = 0;
 static int64_t nTimeChainState = 0;
 static int64_t nTimePostConnect = 0;
+#ifdef ENABLE_SYNC_PERF
+// SYNC-PERF measurement: ProcessNewBlock split (network sync path).
+static std::atomic<int64_t> nTimePnbCheck{0};
+static std::atomic<int64_t> nTimePnbAccept{0};
+static std::atomic<int64_t> nTimePnbLockWait{0};
+static std::atomic<int64_t> nTimePnbActivate{0};
+static std::atomic<int64_t> nPnbCalls{0};
+// ActivateBestChain: waiting for the validation-interface queue and for cs_main.
+static std::atomic<int64_t> nTimeAbcQueueWait{0};
+static std::atomic<int64_t> nTimeAbcLockWait{0};
+
+/** One summary line per 10,000 connected blocks: where the time went. */
+static void LogSyncPerf(const CBlockIndex* pindex)
+{
+    struct Snap {
+        int64_t wall_us{0}, blocks{0}, read{0}, check{0}, forks{0}, connect{0}, verify{0}, index{0}, callbacks{0},
+            connect_total{0}, flush{0}, chainstate{0}, post{0}, pnb_check{0}, pnb_accept{0}, pnb_lock{0}, pnb_act{0}, pnb_calls{0}, abc_queue{0}, abc_lock{0};
+        uint64_t rh_calls{0}, rh_nanos{0}, cache_hits{0};
+    };
+    static Snap last;
+    static bool init = false;
+    Snap now;
+    now.wall_us = GetTimeMicros();
+    now.blocks = nBlocksTotal;
+    now.read = nTimeReadFromDisk; now.check = nTimeCheck; now.forks = nTimeForks; now.connect = nTimeConnect;
+    now.verify = nTimeVerify; now.index = nTimeIndex; now.callbacks = nTimeCallbacks; now.connect_total = nTimeConnectTotal;
+    now.flush = nTimeFlush; now.chainstate = nTimeChainState; now.post = nTimePostConnect;
+    now.pnb_check = nTimePnbCheck; now.pnb_accept = nTimePnbAccept; now.pnb_lock = nTimePnbLockWait; now.pnb_act = nTimePnbActivate; now.pnb_calls = nPnbCalls; now.abc_queue = nTimeAbcQueueWait; now.abc_lock = nTimeAbcLockWait;
+    const RinHashStats rh = GetRinHashStats();
+    now.rh_calls = rh.calls; now.rh_nanos = rh.nanos;
+    now.cache_hits = GetBlockHashCacheStats().hits;
+    if (!init) { last = now; init = true; return; }
+    if (pindex->nHeight % 10000 != 0) return;
+    const int64_t n = std::max<int64_t>(1, now.blocks - last.blocks);
+    const double wall = (now.wall_us - last.wall_us) * MICRO;
+    auto ms = [&](int64_t a, int64_t b) { return (a - b) * MILLI / n; };
+    LogPrintf("SYNC-PERF: height=%d blocks=%d wall=%.1fs (%.0f blk/s, %.3fms/blk) rinhash=%.2f/blk %.3fms/blk(cpu) cachehits=%.2f/blk | "
+              "per blk ms: read=%.3f connect=%.3f [sanity=%.3f forks=%.3f txs=%.3f verify=%.3f index=%.3f cb=%.3f] flush=%.3f chainstate=%.3f post=%.3f | "
+              "pnb calls=%d check=%.3f lockwait=%.3f accept=%.3f activate=%.3f | abc queuewait=%.3f lockwait=%.3f\n",
+        pindex->nHeight, n, wall, n / std::max(wall, 1e-9), wall * 1000.0 / n,
+        double(now.rh_calls - last.rh_calls) / n, (now.rh_nanos - last.rh_nanos) / 1e6 / n, double(now.cache_hits - last.cache_hits) / n,
+        ms(now.read, last.read), ms(now.connect_total, last.connect_total), ms(now.check, last.check), ms(now.forks, last.forks),
+        ms(now.connect, last.connect), ms(now.verify, last.verify), ms(now.index, last.index), ms(now.callbacks, last.callbacks),
+        ms(now.flush, last.flush), ms(now.chainstate, last.chainstate), ms(now.post, last.post),
+        now.pnb_calls - last.pnb_calls, ms(now.pnb_check, last.pnb_check), ms(now.pnb_lock, last.pnb_lock), ms(now.pnb_accept, last.pnb_accept), ms(now.pnb_act, last.pnb_act),
+        ms(now.abc_queue, last.abc_queue), ms(now.abc_lock, last.abc_lock));
+    last = now;
+}
+#endif // ENABLE_SYNC_PERF
 
 struct PerBlockConnectTrace {
     CBlockIndex* pindex = nullptr;
@@ -2955,6 +3026,7 @@ bool CChainState::ConnectTip(BlockValidationState& state, const CChainParams& ch
     int64_t nTime6 = GetTimeMicros(); nTimePostConnect += nTime6 - nTime5; nTimeTotal += nTime6 - nTime1;
     LogPrint(BCLog::BENCH, "  - Connect postprocess: %.2fms [%.2fs (%.2fms/blk)]\n", (nTime6 - nTime5) * MILLI, nTimePostConnect * MICRO, nTimePostConnect * MILLI / nBlocksTotal);
     LogPrint(BCLog::BENCH, "- Connect block: %.2fms [%.2fs (%.2fms/blk)]\n", (nTime6 - nTime1) * MILLI, nTimeTotal * MICRO, nTimeTotal * MILLI / nBlocksTotal);
+    SYNC_PERF(LogSyncPerf(pindexNew);)
 
     // The MWEB body is not committed by the block hash and is only fully
     // checked while connecting it to the MWEB UTXO set. AcceptBlock therefore
@@ -3194,11 +3266,14 @@ bool CChainState::ActivateBestChain(BlockValidationState &state, const CChainPar
         // Note that if a validationinterface callback ends up calling
         // ActivateBestChain this may lead to a deadlock! We should
         // probably have a DEBUG_LOCKORDER test for this in the future.
+        SYNC_PERF(const int64_t abc_t0 = GetTimeMicros();)
         LimitValidationInterfaceQueue();
+        SYNC_PERF(const int64_t abc_t1 = GetTimeMicros(); nTimeAbcQueueWait += abc_t1 - abc_t0;)
 
         {
             LOCK(cs_main);
             LOCK(m_mempool.cs); // Lock transaction pool for at least as long as it takes for connectTrace to be consumed
+            SYNC_PERF(nTimeAbcLockWait += GetTimeMicros() - abc_t1;)
             CBlockIndex* starting_tip = m_chain.Tip();
             bool blocks_connected = false;
             do {
@@ -4155,43 +4230,48 @@ bool BlockManager::AcceptBlockHeader(const CBlockHeader& block, BlockValidationS
 }
 
 // === Batch-parallel hash pre-computation ===
-// Pre-compute GetHash() and GetPoWHash() for all headers using a thread pool.
-// Each thread processes a non-overlapping slice; results go into separate vectors,
-// NOT into mutable CBlockHeader fields (unlike the old sync-improvements branch).
-// This is safe because GetHash()/GetPoWHash() are const, use stack/heap-local
-// state only, and each thread writes to disjoint vector indices.
+// Computes the block hash (= PoW hash, both RinHash) of every header in a batch.
+// - Headers already in the block index are not hashed: in a contiguous batch the hash
+//   of headers[i] is headers[i+1].hashPrevBlock, and when an index entry with that hash
+//   has the same six header fields, that hash was computed by RinHash from exactly these
+//   fields and its proof of work checked (HeaderMatchesIndex). Duplicate batches sent by
+//   several peers during header sync therefore cost almost nothing.
+// - The remaining headers are hashed once (GetPoWHash() is the same function) on a
+//   bounded number of threads.
+// Results go into separate vectors; each worker writes only its own indices.
 void PrecomputeHeaderHashes(const std::vector<CBlockHeader>& headers,
                            std::vector<uint256>& hashes,
                            std::vector<uint256>& powHashes)
 {
     const size_t N = headers.size();
-    hashes.resize(N);
-    powHashes.resize(N);
+    hashes.assign(N, uint256());
+    powHashes.assign(N, uint256());
     if (N == 0) return;
 
-    unsigned int nThreads = std::max(1u, (unsigned int)std::thread::hardware_concurrency());
-    if (nThreads > N) nThreads = (unsigned int)N;
-
-    std::vector<std::thread> threads;
-    threads.reserve(nThreads);
-
-    auto worker = [&](size_t start, size_t end) {
-        for (size_t i = start; i < end; i++) {
-            hashes[i] = headers[i].GetHash();
-            powHashes[i] = headers[i].GetPoWHash();
-        }
-    };
-
-    size_t chunk = (N + nThreads - 1) / nThreads;
-    for (unsigned int t = 0; t < nThreads; t++) {
-        size_t start = t * chunk;
-        size_t end = std::min(start + chunk, N);
-        if (start < end) {
-            threads.emplace_back(worker, start, end);
+    std::vector<uint8_t> known(N, 0);
+    {
+        LOCK(cs_main);
+        for (size_t i = 0; i + 1 < N; ++i) {
+            const uint256& candidate = headers[i + 1].hashPrevBlock;
+            const CBlockIndex* pindex = LookupBlockIndex(candidate);
+            // Below BLOCK_VALID_TREE an entry holds no header: LoadBlockIndex creates such an
+            // empty entry, every field zero, for a parent that has no record of its own.
+            // Failed entries keep their validity bits and still qualify.
+            if (pindex && (pindex->nStatus & BLOCK_VALID_MASK) >= BLOCK_VALID_TREE && HeaderMatchesIndex(headers[i], *pindex)) {
+                hashes[i] = candidate;
+                known[i] = 1;
+            }
         }
     }
 
-    for (auto& t : threads) t.join();
+    std::vector<size_t> unknown;
+    for (size_t i = 0; i < N; ++i) {
+        if (!known[i]) unknown.push_back(i);
+    }
+    ParallelFor(unknown.size(), /*max_threads=*/16, /*min_per_thread=*/4, [&](size_t k) {
+        hashes[unknown[k]] = headers[unknown[k]].GetHash();
+    });
+    powHashes = hashes; // GetPoWHash() == GetHash() for Rincoin
 }
 
 // Original signature — pre-computes hashes then forwards to the overload
@@ -4234,7 +4314,11 @@ bool ChainstateManager::ProcessNewBlockHeaders(const std::vector<CBlockHeader>& 
         int64_t adjustedTime = GetAdjustedTime();
         auto t_phase1 = std::chrono::steady_clock::now();
 
-        for (size_t i = 0; i < hdr_count; i++) {
+        // A header that fails here ends the batch, but the headers added before it still
+        // get the difficulty check of phase 2, and the best header is restored if one of
+        // them fails it: sequential processing would have checked each of them in full.
+        CBlockIndex* const best_header_before = pindexBestHeader;
+        const auto add_header = [&](size_t i) -> bool {
             const CBlockHeader& header = headers[i];
             const uint256& hash = hashes[i];
 
@@ -4248,7 +4332,7 @@ bool ChainstateManager::ProcessNewBlockHeaders(const std::vector<CBlockHeader>& 
                 }
                 if (ppindex) *ppindex = pindex;
                 dup_count++;
-                continue;
+                return true;
             }
 
             new_count++;
@@ -4299,6 +4383,14 @@ bool ChainstateManager::ProcessNewBlockHeaders(const std::vector<CBlockHeader>& 
             if (ppindex) *ppindex = pindex;
 
             new_hdrs.push_back({i, pindex, pindexPrev});
+            return true;
+        };
+        bool all_added = true;
+        for (size_t i = 0; i < hdr_count; i++) {
+            if (!add_header(i)) {
+                all_added = false;
+                break;
+            }
         }
 
         auto t_phase1_end = std::chrono::steady_clock::now();
@@ -4318,31 +4410,12 @@ bool ChainstateManager::ProcessNewBlockHeaders(const std::vector<CBlockHeader>& 
             std::vector<uint8_t> dgw_ok(N, 0);
             auto t_dgw = std::chrono::steady_clock::now();
 
-            unsigned int nThreads = std::max(1u, (unsigned int)std::thread::hardware_concurrency());
-            if (nThreads > N) nThreads = (unsigned int)N;
-
-            auto dgw_worker = [&](size_t start, size_t end) {
-                const Consensus::Params& cparams = chainparams.GetConsensus();
-                for (size_t j = start; j < end; j++) {
-                    const size_t hi = new_hdrs[j].idx;
-                    dgw_ok[j] = (headers[hi].nBits ==
-                                 GetNextWorkRequired(new_hdrs[j].pindexPrev, &headers[hi], cparams));
-                }
-            };
-
-            if (nThreads <= 1) {
-                dgw_worker(0, N);
-            } else {
-                std::vector<std::thread> threads;
-                threads.reserve(nThreads);
-                size_t chunk = (N + nThreads - 1) / nThreads;
-                for (unsigned int t = 0; t < nThreads; t++) {
-                    size_t s = t * chunk;
-                    size_t e = std::min(s + chunk, N);
-                    if (s < e) threads.emplace_back(dgw_worker, s, e);
-                }
-                for (auto& th : threads) th.join();
-            }
+            const Consensus::Params& cparams = chainparams.GetConsensus();
+            ParallelFor(N, /*max_threads=*/16, /*min_per_thread=*/32, [&](size_t j) {
+                const size_t hi = new_hdrs[j].idx;
+                dgw_ok[j] = (headers[hi].nBits ==
+                             GetNextWorkRequired(new_hdrs[j].pindexPrev, &headers[hi], cparams));
+            });
 
             auto t_dgw_end = std::chrono::steady_clock::now();
             dgw_us = std::chrono::duration_cast<std::chrono::microseconds>(t_dgw_end - t_dgw).count();
@@ -4359,12 +4432,24 @@ bool ChainstateManager::ProcessNewBlockHeaders(const std::vector<CBlockHeader>& 
                         new_hdrs[k].pindex->nStatus |= BLOCK_FAILED_CHILD;
                         setDirtyBlockIndex.insert(new_hdrs[k].pindex);
                     }
+                    // The best header may have moved to one of the entries just marked
+                    // failed: take the best of the one before the batch and the entries
+                    // that passed, as sequential processing would have left it.
+                    pindexBestHeader = best_header_before;
+                    for (size_t k = 0; k < j; k++) {
+                        if (pindexBestHeader == nullptr || pindexBestHeader->nChainWork < new_hdrs[k].pindex->nChainWork) {
+                            pindexBestHeader = new_hdrs[k].pindex;
+                        }
+                    }
                     state.Invalid(BlockValidationResult::BLOCK_INVALID_HEADER, "bad-diffbits", "incorrect proof of work");
                     return error("%s: DGW check failed for block %s at batch position %zu",
                                  __func__, hashes[new_hdrs[j].idx].ToString(), j);
                 }
             }
         }
+
+        // A header failed in phase 1 (state holds why); the headers before it passed both phases.
+        if (!all_added) return false;
 
         ::ChainstateActive().CheckBlockIndex(chainparams.GetConsensus());
 
@@ -4458,6 +4543,16 @@ bool CChainState::AcceptBlock(const std::shared_ptr<const CBlock>& pblock, Block
         if (pindex->nChainWork < nMinimumChainWork) return true;
     }
 
+    // Check the required difficulty again before the block is stored, instead of relying
+    // on the block index alone: one check costs far less than the block itself.
+    if (pindex->pprev && block.nBits != GetNextWorkRequired(pindex->pprev, &block, chainparams.GetConsensus())) {
+        pindex->nStatus |= BLOCK_FAILED_VALID;
+        setDirtyBlockIndex.insert(pindex);
+        m_blockman.m_failed_blocks.insert(pindex);
+        state.Invalid(BlockValidationResult::BLOCK_INVALID_HEADER, "bad-diffbits", "incorrect proof of work");
+        return error("%s: %s", __func__, state.ToString());
+    }
+
     if (!CheckBlock(block, state, chainparams.GetConsensus()) ||
         !ContextualCheckBlock(block, state, chainparams.GetConsensus(), pindex->pprev)) {
         if (state.IsInvalid() && state.GetResult() != BlockValidationResult::BLOCK_MUTATED) {
@@ -4506,15 +4601,19 @@ bool ChainstateManager::ProcessNewBlock(const CChainParams& chainparams, const s
 
         // CheckBlock() does not support multi-threaded block validation because CBlock::fChecked can cause data race.
         // Therefore, the following critical section must include the CheckBlock() call as well.
+        SYNC_PERF(const int64_t pnb_t0 = GetTimeMicros();)
         LOCK(cs_main);
+        SYNC_PERF(const int64_t pnb_t1 = GetTimeMicros(); nTimePnbLockWait += pnb_t1 - pnb_t0; nPnbCalls++;)
 
         // Ensure that CheckBlock() passes before calling AcceptBlock, as
         // belt-and-suspenders.
         bool ret = CheckBlock(*pblock, state, chainparams.GetConsensus());
+        SYNC_PERF(const int64_t pnb_t2 = GetTimeMicros(); nTimePnbCheck += pnb_t2 - pnb_t1;)
         if (ret) {
             // Store to disk
             ret = ::ChainstateActive().AcceptBlock(pblock, state, chainparams, &pindex, fForceProcessing, nullptr, fNewBlock);
         }
+        SYNC_PERF(nTimePnbAccept += GetTimeMicros() - pnb_t2;)
         if (!ret) {
             GetMainSignals().BlockChecked(*pblock, state);
             return error("%s: AcceptBlock FAILED (%s)", __func__, state.ToString());
@@ -4524,8 +4623,10 @@ bool ChainstateManager::ProcessNewBlock(const CChainParams& chainparams, const s
     NotifyHeaderTip();
 
     BlockValidationState state; // Only used to report errors, not invalidity - ignore it
+    SYNC_PERF(const int64_t pnb_t3 = GetTimeMicros();)
     if (!::ChainstateActive().ActivateBestChain(state, chainparams, pblock))
         return error("%s: ActivateBestChain failed (%s)", __func__, state.ToString());
+    SYNC_PERF(nTimePnbActivate += GetTimeMicros() - pnb_t3;)
 
     return true;
 }
@@ -4762,8 +4863,10 @@ bool BlockManager::LoadBlockIndex(
     CBlockTreeDB& blocktree,
     std::set<CBlockIndex*, CBlockIndexWorkComparator>& block_index_candidates)
 {
-    if (!blocktree.LoadBlockIndexGuts(consensus_params, [this](const uint256& hash) EXCLUSIVE_LOCKS_REQUIRED(cs_main) { return this->InsertBlockIndex(hash); }))
+    SYNC_PERF(const int64_t li_t0 = GetTimeMicros();)
+    if (!blocktree.LoadBlockIndexGuts(consensus_params, [this](const uint256& hash) EXCLUSIVE_LOCKS_REQUIRED(cs_main) { return this->InsertBlockIndex(hash); }, m_entries_before_s6b_rules))
         return false;
+    SYNC_PERF(const int64_t li_t1 = GetTimeMicros();)
 
     // Calculate nChainWork
     std::vector<std::pair<int, CBlockIndex*> > vSortedByHeight;
@@ -4808,6 +4911,7 @@ bool BlockManager::LoadBlockIndex(
         if (pindex->IsValid(BLOCK_VALID_TREE) && (pindexBestHeader == nullptr || CBlockIndexWorkComparator()(pindexBestHeader, pindex)))
             pindexBestHeader = pindex;
     }
+    SYNC_PERF(LogPrintf("LOADINDEX-PERF: guts=%dms chainwork+links=%dms\n", (li_t1 - li_t0) / 1000, (GetTimeMicros() - li_t1) / 1000);)
 
     return true;
 }
@@ -4815,6 +4919,7 @@ bool BlockManager::LoadBlockIndex(
 void BlockManager::Unload() {
     m_failed_blocks.clear();
     m_blocks_unlinked.clear();
+    m_entries_before_s6b_rules.clear();
 
     for (const BlockMap::value_type& entry : m_block_index) {
         delete entry.second;
@@ -5270,6 +5375,122 @@ bool CChainState::RewindBlockIndex(const CChainParams& params)
     return true;
 }
 
+bool CChainState::RevalidateS6bBlocks(const CChainParams& params)
+{
+    const int s6b_height = params.GetConsensus().nS6bHeight;
+    int rewind_height = std::numeric_limits<int>::max();
+    {
+        LOCK(cs_main);
+        if (m_blockman.m_entries_before_s6b_rules.empty()) return true;
+
+        // Software without the rules of this release for the transition height wrote these
+        // entries: it connected those blocks under its own rules, or marked them invalid
+        // under them. The active chain is disconnected from the lowest such block.
+        for (const CBlockIndex* pindex : m_blockman.m_entries_before_s6b_rules) {
+            if (m_chain.Contains(pindex)) rewind_height = std::min(rewind_height, pindex->nHeight);
+        }
+        LogPrintf("%s: %u block index entries from height %d were written by a client without the rules of this release for that height; the blocks are checked again\n",
+                  __func__, m_blockman.m_entries_before_s6b_rules.size(), s6b_height);
+        if (rewind_height <= m_chain.Height()) {
+            LogPrintf("%s: disconnecting the active chain from height %d (tip %d) to connect it again\n",
+                      __func__, rewind_height, m_chain.Height());
+        }
+    }
+
+    BlockValidationState state;
+    while (!ShutdownRequested()) {
+        {
+            LOCK(cs_main);
+            LOCK(m_mempool.cs);
+            CBlockIndex* tip = m_chain.Tip();
+            if (tip == nullptr || tip->nHeight < rewind_height) break;
+            if ((tip->nStatus & BLOCK_HAVE_MASK) != BLOCK_HAVE_MASK) {
+                return error("%s: block %s at height %d is no longer on disk (pruned), so it cannot be disconnected", __func__, tip->GetBlockHash().ToString(), tip->nHeight);
+            }
+            if (!DisconnectTip(state, params, nullptr)) {
+                return error("%s: unable to disconnect block at height %d (%s)", __func__, tip->nHeight, state.ToString());
+            }
+        }
+        // Make sure the queue of validation callbacks doesn't grow unboundedly.
+        LimitValidationInterfaceQueue();
+
+        if (!FlushStateToDisk(params, state, FlushStateMode::PERIODIC)) {
+            return error("%s: unable to flush state to disk (%s)", __func__, state.ToString());
+        }
+    }
+    // An interrupted rewind continues on the next start: the entries are still on disk as they were.
+    if (ShutdownRequested()) return true;
+
+    {
+        LOCK(cs_main);
+        std::set<CBlockIndex*> entries_before_s6b_rules(m_blockman.m_entries_before_s6b_rules.begin(), m_blockman.m_entries_before_s6b_rules.end());
+        std::vector<CBlockIndex*> above;
+        for (const auto& item : m_blockman.m_block_index) {
+            if (item.second->nHeight >= s6b_height) above.push_back(item.second);
+        }
+        std::sort(above.begin(), above.end(), [](const CBlockIndex* a, const CBlockIndex* b) { return a->nHeight < b->nHeight; });
+
+        // Drop invalidity that such software found, and what followed from it for the
+        // descendants; parents are handled before their children. Invalidity found by a
+        // client with the rules stays.
+        unsigned int reset = 0;
+        for (CBlockIndex* pindex : above) {
+            const uint32_t old_status = pindex->nStatus;
+            if (entries_before_s6b_rules.count(pindex)) pindex->nStatus &= ~BLOCK_FAILED_VALID;
+            const bool parent_failed = pindex->pprev && (pindex->pprev->nStatus & BLOCK_FAILED_MASK);
+            if (!parent_failed) {
+                pindex->nStatus &= ~BLOCK_FAILED_CHILD;
+            } else if (!(pindex->nStatus & BLOCK_FAILED_MASK)) {
+                pindex->nStatus |= BLOCK_FAILED_CHILD;
+            }
+            if (pindex->nStatus == old_status) continue;
+            setDirtyBlockIndex.insert(pindex);
+            if ((old_status & BLOCK_FAILED_MASK) && !(pindex->nStatus & BLOCK_FAILED_MASK)) {
+                ++reset;
+                m_blockman.m_failed_blocks.erase(pindex);
+                if (pindex->IsValid(BLOCK_VALID_TREE) && (pindexBestHeader == nullptr || CBlockIndexWorkComparator()(pindexBestHeader, pindex))) {
+                    pindexBestHeader = pindex;
+                }
+            }
+        }
+        pindexBestInvalid = nullptr;
+        for (const auto& item : m_blockman.m_block_index) {
+            CBlockIndex* pindex = item.second;
+            if ((pindex->nStatus & BLOCK_FAILED_MASK) && (!pindexBestInvalid || pindex->nChainWork > pindexBestInvalid->nChainWork)) {
+                pindexBestInvalid = pindex;
+            }
+        }
+        if (reset > 0) LogPrintf("%s: %u blocks from height %d are no longer marked invalid\n", __func__, reset, s6b_height);
+
+        // Every block that could now extend or replace the active chain is a candidate for
+        // ActivateBestChain again, as after InvalidateBlock.
+        for (const auto& item : m_blockman.m_block_index) {
+            CBlockIndex* candidate = item.second;
+            if (candidate->IsValid(BLOCK_VALID_TRANSACTIONS) && candidate->HaveTxsDownloaded() &&
+                (m_chain.Tip() == nullptr || !setBlockIndexCandidates.value_comp()(candidate, m_chain.Tip()))) {
+                setBlockIndexCandidates.insert(candidate);
+            }
+        }
+
+        // Write the entries again, now as this client: what this start has handled is not
+        // handled again on the next one. Blocks keep their validity level; whatever enters
+        // the active chain from now on is connected by this client.
+        for (CBlockIndex* pindex : m_blockman.m_entries_before_s6b_rules) {
+            setDirtyBlockIndex.insert(pindex);
+        }
+        m_blockman.m_entries_before_s6b_rules.clear();
+
+        if (m_chain.Tip() != nullptr) {
+            PruneBlockIndexCandidates();
+            CheckBlockIndex(params.GetConsensus());
+            if (!FlushStateToDisk(params, state, FlushStateMode::ALWAYS)) {
+                return error("%s: unable to flush state to disk (%s)", __func__, state.ToString());
+            }
+        }
+    }
+    return true;
+}
+
 void CChainState::UnloadBlockIndex() {
     nBlockSequenceId = 1;
     setBlockIndexCandidates.clear();
@@ -5356,116 +5577,186 @@ void LoadExternalBlockFile(const CChainParams& chainparams, FILE* fileIn, FlatFi
     int64_t nStart = GetTimeMillis();
 
     int nLoaded = 0;
+#ifdef ENABLE_SYNC_PERF
+    int64_t t_deser = 0, t_hash = 0, t_lock = 0, t_accept = 0, t_ooo = 0, t_genesis = 0;
+    int n_ooo_deferred = 0, n_ooo_processed = 0;
+    const RinHashStats rh_start = GetRinHashStats();
+#endif
     try {
         // This takes over fileIn and calls fclose() on it in the CBufferedFile destructor
         CBufferedFile blkdat(fileIn, 2 * MAX_BLOCK_SERIALIZED_SIZE_WITH_MWEB, MAX_BLOCK_SERIALIZED_SIZE_WITH_MWEB + 8, SER_DISK, CLIENT_VERSION);
         uint64_t nRewind = blkdat.GetPos();
-        while (!blkdat.eof()) {
-            if (ShutdownRequested()) return;
+        // Blocks are read in batches. The RinHash of every header in a batch is
+        // computed in parallel first, which fills the header hash cache (see
+        // CBlockHeader::GetHash). The blocks are then processed one by one in
+        // file order as before, and their hash lookups find it in the cache.
+        struct ReadBlock {
+            std::shared_ptr<CBlock> block;
+            FlatFilePos pos;
+        };
+        static constexpr size_t IMPORT_BATCH_BLOCKS = 1024;
+        static constexpr size_t IMPORT_BATCH_BYTES = 32 << 20;
+        std::vector<ReadBlock> batch;
+        bool end_of_data = false;
+        bool stop_import = false;
+        while (!end_of_data && !stop_import && !blkdat.eof()) {
+            batch.clear();
+            size_t batch_bytes = 0;
+            while (batch.size() < IMPORT_BATCH_BLOCKS && batch_bytes < IMPORT_BATCH_BYTES && !blkdat.eof()) {
+                if (ShutdownRequested()) return;
 
-            blkdat.SetPos(nRewind);
-            nRewind++; // start one byte further next time, in case of failure
-            blkdat.SetLimit(); // remove former limit
-            unsigned int nSize = 0;
-            try {
-                // locate a header
-                unsigned char buf[CMessageHeader::MESSAGE_START_SIZE];
-                blkdat.FindByte(chainparams.MessageStart()[0]);
-                nRewind = blkdat.GetPos()+1;
-                blkdat >> buf;
-                if (memcmp(buf, chainparams.MessageStart(), CMessageHeader::MESSAGE_START_SIZE))
-                    continue;
-                // read size
-                blkdat >> nSize;
-                if (nSize < 80 || nSize > MAX_BLOCK_SERIALIZED_SIZE_WITH_MWEB)
-                    continue;
-            } catch (const std::exception&) {
-                // no valid block header found; don't complain
-                break;
-            }
-            try {
-                // read block
-                uint64_t nBlockPos = blkdat.GetPos();
-                if (dbp)
-                    dbp->nPos = nBlockPos;
-                blkdat.SetLimit(nBlockPos + nSize);
-                std::shared_ptr<CBlock> pblock = std::make_shared<CBlock>();
-                CBlock& block = *pblock;
-                blkdat >> block;
-                nRewind = blkdat.GetPos();
-
-                uint256 hash = block.GetHash();
-                {
-                    LOCK(cs_main);
-                    // detect out of order blocks, and store them for later
-                    if (hash != chainparams.GetConsensus().hashGenesisBlock && !LookupBlockIndex(block.hashPrevBlock)) {
-                        LogPrint(BCLog::REINDEX, "%s: Out of order block %s, parent %s not known\n", __func__, hash.ToString(),
-                                block.hashPrevBlock.ToString());
-                        if (dbp)
-                            mapBlocksUnknownParent.insert(std::make_pair(block.hashPrevBlock, *dbp));
+                blkdat.SetPos(nRewind);
+                nRewind++; // start one byte further next time, in case of failure
+                blkdat.SetLimit(); // remove former limit
+                unsigned int nSize = 0;
+                try {
+                    // locate a header
+                    unsigned char buf[CMessageHeader::MESSAGE_START_SIZE];
+                    blkdat.FindByte(chainparams.MessageStart()[0]);
+                    nRewind = blkdat.GetPos()+1;
+                    blkdat >> buf;
+                    if (memcmp(buf, chainparams.MessageStart(), CMessageHeader::MESSAGE_START_SIZE))
                         continue;
-                    }
-
-                    // process in case the block isn't known yet
-                    CBlockIndex* pindex = LookupBlockIndex(hash);
-                    if (!pindex || (pindex->nStatus & BLOCK_HAVE_DATA) == 0) {
-                      BlockValidationState state;
-                      if (::ChainstateActive().AcceptBlock(pblock, state, chainparams, nullptr, true, dbp, nullptr)) {
-                          nLoaded++;
-                      }
-                      if (state.IsError()) {
-                          break;
-                      }
-                    } else if (hash != chainparams.GetConsensus().hashGenesisBlock && pindex->nHeight % 1000 == 0) {
-                      LogPrint(BCLog::REINDEX, "Block Import: already had block %s at height %d\n", hash.ToString(), pindex->nHeight);
-                    }
+                    // read size
+                    blkdat >> nSize;
+                    if (nSize < 80 || nSize > MAX_BLOCK_SERIALIZED_SIZE_WITH_MWEB)
+                        continue;
+                } catch (const std::exception&) {
+                    // no valid block header found; don't complain
+                    end_of_data = true;
+                    break;
                 }
-
-                // Activate the genesis block so normal node progress can continue
-                if (hash == chainparams.GetConsensus().hashGenesisBlock) {
-                    BlockValidationState state;
-                    if (!ActivateBestChain(state, chainparams, nullptr)) {
-                        break;
+                try {
+                    // read block
+                    uint64_t nBlockPos = blkdat.GetPos();
+                    FlatFilePos block_pos;
+                    if (dbp) {
+                        dbp->nPos = nBlockPos;
+                        block_pos = *dbp;
                     }
+                    blkdat.SetLimit(nBlockPos + nSize);
+                    SYNC_PERF(const int64_t le_t0 = GetTimeMicros();)
+                    std::shared_ptr<CBlock> pblock = std::make_shared<CBlock>();
+                    blkdat >> *pblock;
+                    nRewind = blkdat.GetPos();
+                    SYNC_PERF(t_deser += GetTimeMicros() - le_t0;)
+                    batch.push_back({std::move(pblock), block_pos});
+                    batch_bytes += nSize;
+                } catch (const std::exception& e) {
+                    LogPrintf("%s: Deserialize or I/O error - %s\n", __func__, e.what());
                 }
+            }
 
-                NotifyHeaderTip();
+            SYNC_PERF(const int64_t le_tp = GetTimeMicros();)
+            try {
+                ParallelFor(batch.size(), /*max_threads=*/16, /*min_per_thread=*/8, [&](size_t i) { batch[i].block->GetHash(); });
+            } catch (const std::exception&) {
+                // Only a cache warm-up: each block is hashed again below, inside the
+                // per-block error handling, exactly as without the warm-up.
+            }
+            SYNC_PERF(t_hash += GetTimeMicros() - le_tp;)
 
-                // Recursively process earlier encountered successors of this block
-                std::deque<uint256> queue;
-                queue.push_back(hash);
-                while (!queue.empty()) {
-                    uint256 head = queue.front();
-                    queue.pop_front();
-                    std::pair<std::multimap<uint256, FlatFilePos>::iterator, std::multimap<uint256, FlatFilePos>::iterator> range = mapBlocksUnknownParent.equal_range(head);
-                    while (range.first != range.second) {
-                        std::multimap<uint256, FlatFilePos>::iterator it = range.first;
-                        std::shared_ptr<CBlock> pblockrecursive = std::make_shared<CBlock>();
-                        if (ReadBlockFromDisk(*pblockrecursive, it->second, chainparams.GetConsensus()))
-                        {
-                            LogPrint(BCLog::REINDEX, "%s: Processing out of order child %s of %s\n", __func__, pblockrecursive->GetHash().ToString(),
-                                    head.ToString());
-                            LOCK(cs_main);
-                            BlockValidationState dummy;
-                            if (::ChainstateActive().AcceptBlock(pblockrecursive, dummy, chainparams, nullptr, true, &it->second, nullptr))
-                            {
-                                nLoaded++;
-                                queue.push_back(pblockrecursive->GetHash());
-                            }
+            for (ReadBlock& read_block : batch) {
+                if (ShutdownRequested()) return;
+                try {
+                    std::shared_ptr<CBlock> pblock = read_block.block;
+                    CBlock& block = *pblock;
+                    FlatFilePos* const block_dbp = dbp ? &read_block.pos : nullptr;
+
+                    SYNC_PERF(const int64_t le_t1 = GetTimeMicros();)
+                    uint256 hash = block.GetHash();
+                    SYNC_PERF(const int64_t le_t2 = GetTimeMicros(); t_hash += le_t2 - le_t1;)
+                    {
+                        LOCK(cs_main);
+                        SYNC_PERF(t_lock += GetTimeMicros() - le_t2;)
+                        // detect out of order blocks, and store them for later
+                        if (hash != chainparams.GetConsensus().hashGenesisBlock && !LookupBlockIndex(block.hashPrevBlock)) {
+                            LogPrint(BCLog::REINDEX, "%s: Out of order block %s, parent %s not known\n", __func__, hash.ToString(),
+                                    block.hashPrevBlock.ToString());
+                            if (block_dbp)
+                                mapBlocksUnknownParent.insert(std::make_pair(block.hashPrevBlock, *block_dbp));
+                            SYNC_PERF(n_ooo_deferred++;)
+                            continue;
                         }
-                        range.first++;
-                        mapBlocksUnknownParent.erase(it);
-                        NotifyHeaderTip();
+
+                        // process in case the block isn't known yet
+                        CBlockIndex* pindex = LookupBlockIndex(hash);
+                        if (!pindex || (pindex->nStatus & BLOCK_HAVE_DATA) == 0) {
+                          BlockValidationState state;
+                          SYNC_PERF(const int64_t le_t3 = GetTimeMicros();)
+                          if (::ChainstateActive().AcceptBlock(pblock, state, chainparams, nullptr, true, block_dbp, nullptr)) {
+                              nLoaded++;
+                          }
+                          SYNC_PERF(t_accept += GetTimeMicros() - le_t3;)
+                          if (state.IsError()) {
+                              stop_import = true;
+                              break;
+                          }
+                        } else if (hash != chainparams.GetConsensus().hashGenesisBlock && pindex->nHeight % 1000 == 0) {
+                          LogPrint(BCLog::REINDEX, "Block Import: already had block %s at height %d\n", hash.ToString(), pindex->nHeight);
+                        }
                     }
+
+                    // Activate the genesis block so normal node progress can continue
+                    if (hash == chainparams.GetConsensus().hashGenesisBlock) {
+                        SYNC_PERF(const int64_t le_tg = GetTimeMicros();)
+                        BlockValidationState state;
+                        if (!ActivateBestChain(state, chainparams, nullptr)) {
+                            stop_import = true;
+                            break;
+                        }
+                        SYNC_PERF(t_genesis += GetTimeMicros() - le_tg;)
+                    }
+
+                    NotifyHeaderTip();
+
+                    // Recursively process earlier encountered successors of this block
+                    SYNC_PERF(const int64_t le_t4 = GetTimeMicros();)
+                    std::deque<uint256> queue;
+                    queue.push_back(hash);
+                    while (!queue.empty()) {
+                        uint256 head = queue.front();
+                        queue.pop_front();
+                        std::pair<std::multimap<uint256, FlatFilePos>::iterator, std::multimap<uint256, FlatFilePos>::iterator> range = mapBlocksUnknownParent.equal_range(head);
+                        while (range.first != range.second) {
+                            std::multimap<uint256, FlatFilePos>::iterator it = range.first;
+                            std::shared_ptr<CBlock> pblockrecursive = std::make_shared<CBlock>();
+                            if (ReadBlockFromDisk(*pblockrecursive, it->second, chainparams.GetConsensus()))
+                            {
+                                LogPrint(BCLog::REINDEX, "%s: Processing out of order child %s of %s\n", __func__, pblockrecursive->GetHash().ToString(),
+                                        head.ToString());
+                                LOCK(cs_main);
+                                BlockValidationState dummy;
+                                if (::ChainstateActive().AcceptBlock(pblockrecursive, dummy, chainparams, nullptr, true, &it->second, nullptr))
+                                {
+                                    nLoaded++;
+                                    queue.push_back(pblockrecursive->GetHash());
+                                }
+                                SYNC_PERF(n_ooo_processed++;)
+                            }
+                            range.first++;
+                            mapBlocksUnknownParent.erase(it);
+                            NotifyHeaderTip();
+                        }
+                    }
+                    SYNC_PERF(t_ooo += GetTimeMicros() - le_t4;)
+                } catch (const std::exception& e) {
+                    LogPrintf("%s: Deserialize or I/O error - %s\n", __func__, e.what());
                 }
-            } catch (const std::exception& e) {
-                LogPrintf("%s: Deserialize or I/O error - %s\n", __func__, e.what());
             }
         }
     } catch (const std::runtime_error& e) {
         AbortNode(std::string("System error: ") + e.what());
     }
     LogPrintf("Loaded %i blocks from external file in %dms\n", nLoaded, GetTimeMillis() - nStart);
+#ifdef ENABLE_SYNC_PERF
+    const RinHashStats rh_end = GetRinHashStats();
+    LogPrintf("REINDEX-PERF: loaded=%d ms total=%d deserialize=%d gethash=%d lockwait=%d accept=%d out_of_order=%d (deferred=%d processed=%d) genesis_activate=%d rinhash=%u (%.2f/blk, %.0fms cpu) unknown_parent_pending=%u\n",
+        nLoaded, GetTimeMillis() - nStart, t_deser / 1000, t_hash / 1000, t_lock / 1000, t_accept / 1000, t_ooo / 1000,
+        n_ooo_deferred, n_ooo_processed, t_genesis / 1000, (unsigned)(rh_end.calls - rh_start.calls),
+        nLoaded ? double(rh_end.calls - rh_start.calls) / nLoaded : 0.0, (rh_end.nanos - rh_start.nanos) / 1e6,
+        (unsigned)mapBlocksUnknownParent.size());
+#endif // ENABLE_SYNC_PERF
 }
 
 void CChainState::CheckBlockIndex(const Consensus::Params& consensusParams)
