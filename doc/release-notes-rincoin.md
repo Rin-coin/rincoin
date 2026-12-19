@@ -129,7 +129,7 @@ Changes since `v1.2.0`:
 > [operator runbook](https://github.com/rincoin-community/consensus-840k/blob/main/technology/transition-runbook.md).
 >
 > Please report problems at
-> <https://github.com/rincoin-community/rincoin-core/issues>.
+> <https://github.com/Rin-coin/rincoin/issues>.
 
 Changes since `v1.2.0rc1`:
 
